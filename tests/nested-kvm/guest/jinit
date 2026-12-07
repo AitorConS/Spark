@@ -1,0 +1,43 @@
+#!/bin/sh
+# init of the Linux host the tests run in: mounts, console, clock, tests, off.
+b=/bin/busybox
+# A Linux host normally has a root that can be pivoted away from, which the
+# initial RAM file system is not: move to a tmpfs first, unless asked to stay
+# (jt_initramfs, which exercises the monitor's fallback for such hosts).
+if [ ! -e /.switched ]; then
+  $b mount -t proc proc /proc
+  if ! $b grep -q jt_initramfs /proc/cmdline; then
+    $b mkdir /newroot; $b mount -t tmpfs -o size=3g,mode=755 root /newroot
+    for d in /*; do case $d in /newroot|/proc|/sys|/dev|/tmp) ;; *) $b cp -a $d /newroot/;; esac; done
+    $b mkdir -p /newroot/proc /newroot/sys /newroot/dev /newroot/tmp; : > /newroot/.switched
+    $b umount /proc; exec $b switch_root /newroot /jinit
+  fi
+  $b umount /proc
+fi
+$b mount -t devtmpfs dev /dev; $b mount -t proc proc /proc; $b mount -t sysfs sys /sys; $b mount -t tmpfs -o mode=1777 tmp /tmp
+$b mount -t cgroup2 none /sys/fs/cgroup 2>/dev/null
+con=hvc0
+for w in $($b cat /proc/cmdline); do case $w in con=*) con=${w#con=};; esac; done
+modprobe virtio_pci 2>/dev/null; modprobe virtio_console 2>/dev/null; modprobe virtio_rng 2>/dev/null
+# x86_64: KVM is a module, and it is not in the netboot initramfs but in the
+# module image the runner attaches as a disk.
+if [ ! -c /dev/kvm ]; then
+  modprobe virtio_blk 2>/dev/null; modprobe squashfs 2>/dev/null
+  i=0; while [ ! -e /dev/vda ] && [ $i -lt 30 ]; do $b sleep 0.1; i=$((i+1)); done
+  if [ -e /dev/vda ]; then
+    $b mkdir -p /modloop; $b mount -t squashfs -o ro /dev/vda /modloop && $b mount -o bind /modloop/modules /lib/modules
+    modprobe kvm_amd 2>/dev/null || modprobe kvm_intel 2>/dev/null
+  fi
+fi
+i=0; while [ ! -e /dev/$con ] && [ $i -lt 50 ]; do $b sleep 0.1; i=$((i+1)); done
+exec >/dev/$con 2>&1
+for w in $($b cat /proc/cmdline); do case $w in epoch=*) $b date -s @${w#epoch=} >/dev/null;; esac; done
+echo "JT: linux $($b uname -rm)"
+$b ifconfig lo 127.0.0.1 up; $b chmod 755 /
+# An ordinary user for the unprivileged runs; KVM is every user's here.
+echo 'jt:x:1000:1000::/tmp:/bin/sh' >> /etc/passwd; echo 'jt:x:1000:' >> /etc/group
+$b chmod 666 /dev/kvm 2>/dev/null
+# A check that hangs must not hang the run.
+( $b sleep ${JT_LIMIT:-1200}; echo "JT: FAIL: the tests did not end in time"; echo "JT: RESULT 1 failed"; $b poweroff -f ) &
+if [ -c /dev/kvm ]; then $b sh /jt/test.sh; else echo "JT: FAIL: no /dev/kvm"; $b dmesg | $b grep -iE "kvm|svm|vmx" | $b tail -5; $b grep -m1 -oE " (svm|vmx) " /proc/cpuinfo; echo "JT: RESULT 1 failed"; fi
+$b poweroff -f

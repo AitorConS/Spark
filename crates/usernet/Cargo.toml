@@ -1,0 +1,33 @@
+[package]
+name = "spark-usernet"
+description = "Spark VMM: user-mode network (NAT, port forwards, DNS and egress policy) as an isolated process"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+mio = { version = "1", features = ["os-poll", "net"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+smoltcp = { version = "0.12", default-features = false, features = ["std", "medium-ethernet", "proto-ipv4", "socket-tcp"] }
+# Only for the fuzzing harness (`fuzzing.rs`): the input generator.
+spark-core = { path = "../core", optional = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock", "Win32_Security", "Win32_System_Pipes"] }
+
+[features]
+# The fuzzing harness, for `spark/fuzz` and for
+# `cargo test -p spark-usernet --features stress`.
+stress = ["dep:spark-core", "spark-core/stress"]
+
+[[bin]]
+name = "spark-usernet"
+path = "src/bin/spark-usernet.rs"
+
+[lints]
+workspace = true

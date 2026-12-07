@@ -1,0 +1,1 @@
+{"mac":"02:00:00:00:00:01","mtu":1500,"guest_ip":"10.0.2.15","prefix":24,"gateway":"10.0.2.2","dns_ip":"10.0.2.3","forwards":[{"protocol":"tcp","host_addr":"127.0.0.1","host_port":13777,"guest_addr":"10.0.2.15","guest_port":3000}],"policy":{"mode":"hardened","public_egress":true,"listeners":[{"protocol":"tcp","address":"127.0.0.1","port":13777}]}}

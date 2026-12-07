@@ -1,0 +1,18 @@
+[package]
+name = "spark-core"
+description = "Spark VMM: device model, virtio, loaders and policies, independent of any hypervisor"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+vm-fdt = "0.3.0"
+
+[features]
+# The fuzzing harnesses (`fuzzing.rs`) and their helpers, for `spark/fuzz`,
+# and the long deterministic runs of `cargo test --features stress`.
+stress = []
+
+[lints]
+workspace = true

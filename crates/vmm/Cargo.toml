@@ -1,0 +1,29 @@
+[package]
+name = "spark"
+description = "Spark: the microVM monitor behind Jerboa on macOS, Linux and Windows"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+spark-core = { path = "../core" }
+spark-hv = { path = "../hv" }
+spark-usernet = { path = "../usernet" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Wdk_Foundation", "Wdk_Storage_FileSystem", "Win32_Foundation", "Win32_Networking_WinSock", "Win32_Security", "Win32_Security_Authorization", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Ioctl", "Win32_System_JobObjects", "Win32_System_Memory", "Win32_System_ProcessStatus", "Win32_System_Threading"] }
+
+[features]
+# Development only: the Linux system-call filters log what they would
+# kill for instead of killing. Confines nothing.
+seccomp-audit = []
+
+[lints]
+workspace = true

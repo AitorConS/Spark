@@ -1,0 +1,21 @@
+[package]
+name = "spark-hv"
+description = "Spark VMM: the hypervisor interface and its KVM, Hypervisor.framework and WHP backends"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+spark-core = { path = "../core" }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Hypervisor"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+kvm-bindings = "0.14"
+kvm-ioctls = "0.24"
+libc = "0.2"
+
+[lints]
+workspace = true

@@ -1,0 +1,11 @@
+# A guest program for snapshot tests: threads that compute and sleep, and
+# say so. A static Linux binary, run by the new kernel from memory.
+[package]
+name = "ticker"
+version = "0.1.0"
+edition = "2024"
+
+[workspace]
+
+[profile.release]
+opt-level = 2

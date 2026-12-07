@@ -1,0 +1,79 @@
+# SPDX-License-Identifier: Apache-2.0
+# Coverage-guided fuzzing of what the guest controls, with cargo-fuzz:
+#
+#   cargo install cargo-fuzz
+#   cargo +nightly fuzz run queue
+#
+# The targets are the harnesses of `spark_core::fuzzing` and
+# `spark_usernet::fuzzing`; `cargo test --features stress` runs the same
+# harnesses from fixed seeds on a stable toolchain.
+[package]
+name = "spark-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+spark-core = { path = "../crates/core", features = ["stress"] }
+spark-usernet = { path = "../crates/usernet", features = ["stress"] }
+
+# Not a member of the workspace above: the fuzzer needs its own profile
+# and a nightly toolchain.
+[workspace]
+
+[profile.release]
+debug = 1
+
+[[bin]]
+name = "queue"
+path = "fuzz_targets/queue.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pci"
+path = "fuzz_targets/pci.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "elf"
+path = "fuzz_targets/elf.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "p9"
+path = "fuzz_targets/p9.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "control"
+path = "fuzz_targets/control.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fw_cfg"
+path = "fuzz_targets/fw_cfg.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "usernet"
+path = "fuzz_targets/usernet.rs"
+test = false
+doc = false
+bench = false
