@@ -202,7 +202,9 @@ J
     act Resume; waitstate Running && ok "ticker snapshot $k: restored and running"
     k=$((k+1))
   done
-  i=0; while [ $i -lt 600 ]; do api GET / | $b grep -q '"state":"Exited"' && break; $b sleep 0.1; i=$((i+1)); done
+  # The ticker runs TICKS tenths of a second of guest time, plus what the
+  # snapshot cycles took; wait for that, then a minute more.
+  i=0; while [ $i -lt $((${TICKS:-120} + 600)) ]; do api GET / | $b grep -q '"state":"Exited"' && break; $b sleep 0.1; i=$((i+1)); done
   check "ticker: every thread kept its state and no clock ran backwards" "$($b tr -d '\r' < /tmp/sup.log | $b grep -E '^ticker:')" "ticker: ok"
   check "ticker: the guest never rebooted" "$($b grep -c 'Jerboa kernel' /tmp/sup.log)" 1
   $b kill $sp; wait $sp 2>/dev/null

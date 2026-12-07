@@ -72,14 +72,17 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: rustup toolchain install nightly --profile minimal --component rust-src
+      - run: rustup toolchain install nightly --profile minimal
+      # Spark's code and its dependencies are instrumented; the standard
+      # library is not (-Zbuild-std would rebuild it, and clashes with the
+      # profile's panic = "abort").
       - name: Device model and user network, with their stress runs
         env:
           RUSTFLAGS: -Zsanitizer=address
           RUSTDOCFLAGS: -Zsanitizer=address
           ASAN_OPTIONS: detect_leaks=1:detect_stack_use_after_return=1
         run: >
-          cargo +nightly test --locked -Zbuild-std --target x86_64-unknown-linux-gnu
+          cargo +nightly test --locked --target x86_64-unknown-linux-gnu
           -p spark-core -p spark-usernet --features spark-core/stress,spark-usernet/stress
 
   kvm-long:
