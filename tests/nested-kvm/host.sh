@@ -64,8 +64,8 @@ fi
 # read is passed on the command line.
 sudo sh -eu -s -- "$root" "$here" "$work" "$triple" "$unit" "$extra" <<'ROOT'
 root=$1; here=$2; work=$3; triple=$4; unit=$5; extra=$6
-b=$(command -v busybox)
-[ "$b" = /bin/busybox ] || ln -sf "$b" /bin/busybox
+# The checks call /bin/busybox; where /bin is /usr/bin it is already there.
+[ -x /bin/busybox ] || ln -s "$(command -v busybox)" /bin/busybox
 rm -rf /jt; mkdir -p /jt/progs
 cp "$root/target/$triple/release/spark" "$work/uapi/$triple/release/uapi" /jt/
 cp "$here/guest/test.sh" "$here/guest/user.json" "$here/guest/config.json" /jt/
