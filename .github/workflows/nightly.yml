@@ -1,0 +1,167 @@
+# What is too long for every pull request: fuzzing for real, the unit
+# tests under AddressSanitizer, many snapshot cycles of a guest that
+# notices a lost register or a clock that jumps, and KVM on ARM64 where a
+# runner offers it.
+name: Nightly
+
+on:
+  schedule:
+    - cron: "17 2 * * *"
+  workflow_dispatch:
+    inputs:
+      fuzz_seconds:
+        description: Seconds per fuzz target
+        default: "900"
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: "1"
+
+jobs:
+  fuzz:
+    name: Fuzz ${{ matrix.target }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [queue, pci, elf, p9, control, fw_cfg, usernet]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+        with:
+          tool: cargo-fuzz
+      - run: rustup toolchain install nightly --profile minimal
+      - name: Seeds (the harnesses write them) and the corpus of earlier runs
+        run: |
+          cargo test --locked -p spark-core --features stress -- --ignored seed_corpus
+          cargo test --locked -p spark-usernet --features stress -- --ignored seed_corpus
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: fuzz/corpus
+          key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}
+          restore-keys: fuzz-corpus-${{ matrix.target }}-
+      - name: Fuzz
+        working-directory: fuzz
+        env:
+          TARGET: ${{ matrix.target }}
+          SECONDS_PER_TARGET: ${{ inputs.fuzz_seconds || '900' }}
+        run: |
+          set -euo pipefail
+          mkdir -p "corpus/$TARGET"
+          cargo +nightly fuzz run "$TARGET" "corpus/$TARGET" -- \
+            -max_total_time="$SECONDS_PER_TARGET" -rss_limit_mb=2048 -jobs=2 -workers=2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: fuzz-crash-${{ matrix.target }}
+          path: fuzz/artifacts
+          retention-days: 30
+
+  sanitizers:
+    name: AddressSanitizer
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install nightly --profile minimal --component rust-src
+      - name: Device model and user network, with their stress runs
+        env:
+          RUSTFLAGS: -Zsanitizer=address
+          RUSTDOCFLAGS: -Zsanitizer=address
+          ASAN_OPTIONS: detect_leaks=1:detect_stack_use_after_return=1
+        run: >
+          cargo +nightly test --locked -Zbuild-std --target x86_64-unknown-linux-gnu
+          -p spark-core -p spark-usernet --features spark-core/stress,spark-usernet/stress
+
+  kvm-long:
+    name: KVM x86_64, long
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: |
+          sudo apt-get install -y -qq busybox-static > /dev/null
+          rustup target add x86_64-unknown-linux-musl
+      - id: kernel
+        uses: ./.github/actions/kernel-fixtures
+        with:
+          arch: x86_64
+      - name: Fifty snapshot cycles of a guest that checks its own state
+        env:
+          JKERNEL: ${{ steps.kernel.outputs.kernel }}
+          JT_TESTS: "1"
+          SNAPSHOTS: "50"
+          TICKS: "900"
+          JT_LIMIT: "5400"
+          PROGRAMS: ${{ steps.kernel.outputs.programs }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/progs"; cp "$PROGRAMS/hello-std" "$RUNNER_TEMP/progs/"
+          JPROGS=$RUNNER_TEMP/progs tests/nested-kvm/host.sh
+      - name: The kernel's suite on Spark, with the filters only logging
+        # seccomp-audit: a system call the filters would kill for shows up
+        # in the kernel log instead of as a dead VM, with its name.
+        working-directory: ${{ steps.kernel.outputs.source }}
+        env:
+          JK_SPARK: ${{ github.workspace }}/target/x86_64-unknown-linux-musl/release/spark
+        run: |
+          set -euo pipefail
+          (cd "$GITHUB_WORKSPACE" && cargo build --locked --release -p spark --target x86_64-unknown-linux-musl --features seccomp-audit)
+          sudo chmod 666 /dev/kvm
+          cargo xtask test --arch x86_64 --vmm spark --smp 4
+          if sudo dmesg | grep 'type=1326' | grep -q 'comm="\(spark\|vcpu\)'; then
+            echo "::error::the filters would have killed Spark:"; sudo dmesg | grep 'type=1326' | sort | uniq -c | head -40; exit 1
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: kvm-long-log
+          path: target/nested-kvm/host/host.log
+          retention-days: 14
+
+  kvm-arm64:
+    name: KVM ARM64 (if the runner has it)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Is there KVM?
+        id: probe
+        run: |
+          if [ -c /dev/kvm ]; then echo "kvm=yes" >> "$GITHUB_OUTPUT"; else
+            echo "kvm=no" >> "$GITHUB_OUTPUT"
+            echo "::warning::this runner has no /dev/kvm: KVM on ARM64 is tested only by hardware.yml"
+          fi
+      - if: steps.probe.outputs.kvm == 'yes'
+        run: |
+          sudo apt-get install -y -qq busybox-static > /dev/null
+          rustup target add aarch64-unknown-linux-musl
+      - id: kernel
+        if: steps.probe.outputs.kvm == 'yes'
+        uses: ./.github/actions/kernel-fixtures
+        with:
+          arch: aarch64
+      - if: steps.probe.outputs.kvm == 'yes'
+        env:
+          JKERNEL: ${{ steps.kernel.outputs.kernel }}
+          JT_TESTS: "1"
+          PROGRAMS: ${{ steps.kernel.outputs.programs }}
+          SOURCE: ${{ steps.kernel.outputs.source }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/progs"; cp "$PROGRAMS/hello-std" "$RUNNER_TEMP/progs/"
+          JPROGS=$RUNNER_TEMP/progs tests/nested-kvm/host.sh
+          cd "$SOURCE"
+          JK_SPARK="$GITHUB_WORKSPACE/target/aarch64-unknown-linux-musl/release/spark" cargo xtask test --arch aarch64 --vmm spark

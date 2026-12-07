@@ -1,0 +1,6 @@
+# The toolchain CI builds, lints and tests with; the same as the kernel's,
+# so a lint is the same lint on every machine. `rust-version` in Cargo.toml
+# stays the oldest compiler that builds Spark.
+[toolchain]
+channel = "1.98.1"
+components = ["rustfmt", "clippy", "llvm-tools"]

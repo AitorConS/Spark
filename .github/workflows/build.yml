@@ -1,0 +1,74 @@
+# The release binaries, one per platform Spark ships on. Called by ci.yml
+# (to test what would be released) and release.yml (to release it).
+name: Build
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, target: x86_64-unknown-linux-musl, exe: spark }
+          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl, exe: spark }
+          - { os: macos-15, target: aarch64-apple-darwin, exe: spark }
+          - { os: windows-2025, target: x86_64-pc-windows-msvc, exe: spark.exe }
+          - { os: windows-11-arm, target: aarch64-pc-windows-msvc, exe: spark.exe }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Toolchain
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: rustup target add "$TARGET"
+      - name: Build
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: cargo build --locked --release -p spark --target "$TARGET"
+      - name: Sign for the hypervisor (macOS)
+        if: runner.os == 'macOS'
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          # Ad hoc: Hypervisor.framework only asks for the entitlement.
+          # The Developer ID signature is Jerboa's release, not this one.
+          codesign --sign - --force --options runtime --entitlements entitlements.plist "target/$TARGET/release/spark"
+          codesign --display --entitlements - "target/$TARGET/release/spark" | grep -q com.apple.security.hypervisor
+      - name: The binary runs and describes itself
+        shell: bash
+        env:
+          BIN: target/${{ matrix.target }}/release/${{ matrix.exe }}
+        run: |
+          set -euo pipefail
+          "$BIN" --version
+          "$BIN" --capabilities | tee capabilities.json
+          python3 -c 'import json,sys; c=json.load(open("capabilities.json")); assert c.get("program_exit_code") is True, c'
+      - name: Package
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          EXE: ${{ matrix.exe }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          cp "target/$TARGET/release/$EXE" "dist/$EXE"
+          cp LICENSE dist/
+          (cd dist && tar -czf "../spark-$TARGET.tar.gz" ./*)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: spark-${{ matrix.target }}
+          path: spark-${{ matrix.target }}.tar.gz
+          if-no-files-found: error
+          retention-days: 14

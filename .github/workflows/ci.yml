@@ -1,0 +1,327 @@
+# Spark's checks for every pull request and every push to main, after
+# Firecracker's pipeline: style and supply chain first, unit tests on every
+# platform, then the VMM on real hardware virtualization, with guests that
+# do real work: the Jerboa kernel's whole conformance suite, and the
+# security, API, snapshot and network checks of tests/nested-kvm.
+#
+# What needs hardware these runners do not have (HVF, WHP, KVM on ARM64)
+# is in hardware.yml; what takes hours is in nightly.yml.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  merge_group:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: "1"
+
+jobs:
+  style:
+    name: Style
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: rustfmt
+        run: |
+          set -euo pipefail
+          cargo fmt --all --check
+          for m in fuzz tests/nested-kvm/ticker tests/nested-kvm/uapi; do
+            cargo fmt --manifest-path "$m/Cargo.toml" --check
+          done
+      - name: Shell scripts
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y -qq shellcheck > /dev/null
+          # The checks run under busybox sh: POSIX, no bashisms.
+          shellcheck --shell=sh --severity=warning tests/nested-kvm/*.sh tests/nested-kvm/guest/test.sh tests/nested-kvm/guest/jinit
+      - name: Python
+        run: python3 -m py_compile tests/perf/ab.py
+      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+        with:
+          tool: actionlint
+      - name: Workflows
+        run: actionlint
+
+  commits:
+    name: Commit messages
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: "Subjects are type(scope): summary, at most 72 characters"
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          bad=0
+          while IFS= read -r subject; do
+            if ! printf '%s' "$subject" | grep -qE '^(feat|fix|perf|refactor|test|docs|ci|build|chore|revert)(\([a-z0-9/_-]+\))?!?: .+'; then
+              echo "::error::not 'type(scope): summary': $subject"; bad=1
+            elif [ ${#subject} -gt 72 ]; then
+              echo "::error::longer than 72 characters: $subject"; bad=1
+            fi
+          done < <(git log --no-merges --format=%s "$BASE..$HEAD")
+          exit $bad
+
+  supply-chain:
+    name: Dependencies
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+        with:
+          tool: cargo-deny
+      - name: Licences, advisories, duplicates, sources
+        run: cargo deny --all-features check
+      - name: Advisories of the fuzzer's dependencies
+        run: cargo deny --manifest-path fuzz/Cargo.toml check advisories
+      - name: Every Cargo.lock is up to date
+        run: |
+          set -euo pipefail
+          for m in Cargo.toml fuzz/Cargo.toml tests/nested-kvm/ticker/Cargo.toml tests/nested-kvm/uapi/Cargo.toml; do
+            cargo metadata --locked --format-version 1 --manifest-path "$m" > /dev/null
+          done
+          git diff --exit-code
+
+  unit:
+    name: Unit (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Linux x86_64, os: ubuntu-24.04 }
+          - { name: Linux ARM64, os: ubuntu-24.04-arm }
+          - { name: macOS ARM64, os: macos-15 }
+          - { name: Windows x86_64, os: windows-2025 }
+          - { name: Windows ARM64, os: windows-11-arm }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Let unprivileged users have namespaces (Linux)
+        if: runner.os == 'Linux'
+        # Ubuntu's AppArmor forbids them by default; the confinement tests
+        # expect an ordinary Linux host, and test the other kind themselves.
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Clippy
+        shell: bash
+        run: cargo clippy --locked --workspace --all-targets --features spark-core/stress,spark-usernet/stress -- -D warnings
+      - name: Tests
+        shell: bash
+        run: cargo test --locked --workspace
+      - name: Deterministic stress (the fuzz harnesses from fixed seeds)
+        shell: bash
+        run: cargo test --locked --release -p spark-core -p spark-usernet --features spark-core/stress,spark-usernet/stress
+      - name: Documentation builds without warnings
+        if: runner.os == 'Linux' && runner.arch == 'X64'
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: cargo doc --locked --workspace --no-deps --document-private-items
+
+  coverage:
+    name: Coverage
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+        with:
+          tool: cargo-llvm-cov
+      - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Unit tests and stress, measured
+        run: |
+          set -euo pipefail
+          cargo llvm-cov --locked --workspace --features spark-core/stress,spark-usernet/stress --lcov --output-path lcov.info
+          cargo llvm-cov report --summary-only | tee summary.txt
+          { echo '### Line coverage'; echo '```'; tail -n 25 summary.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage
+          path: lcov.info
+          retention-days: 14
+
+  fuzz:
+    name: Fuzz (smoke)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+        with:
+          tool: cargo-fuzz
+      - run: rustup toolchain install nightly --profile minimal
+      - name: Seeds (the harnesses write them) and the corpus of earlier runs
+        run: |
+          cargo test --locked -p spark-core --features stress -- --ignored seed_corpus
+          cargo test --locked -p spark-usernet --features stress -- --ignored seed_corpus
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: fuzz/corpus
+          key: fuzz-corpus-all-${{ github.run_id }}
+          restore-keys: fuzz-corpus-all-
+      - name: Every target, 45 seconds each, from its corpus
+        working-directory: fuzz
+        run: |
+          set -euo pipefail
+          for t in $(cargo +nightly fuzz list); do
+            mkdir -p "corpus/$t"
+            echo "::group::$t"
+            cargo +nightly fuzz run "$t" "corpus/$t" -- -max_total_time=45 -rss_limit_mb=2048
+            echo "::endgroup::"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: fuzz-crashes
+          path: fuzz/artifacts
+          retention-days: 30
+
+  build:
+    name: Build
+    uses: ./.github/workflows/build.yml
+
+  kvm-functional:
+    name: KVM x86_64 functional and security
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Host
+        run: |
+          set -euo pipefail
+          ls -l /dev/kvm
+          grep -m1 -oE ' (vmx|svm) ' /proc/cpuinfo
+          uname -a
+          sudo apt-get install -y -qq busybox-static > /dev/null
+          rustup target add x86_64-unknown-linux-musl
+      - id: kernel
+        uses: ./.github/actions/kernel-fixtures
+        with:
+          arch: x86_64
+      - name: The checks of tests/nested-kvm, on this host
+        env:
+          JKERNEL: ${{ steps.kernel.outputs.kernel }}
+          JPROGS: ${{ steps.kernel.outputs.programs }}
+          JT_TESTS: "1"
+          SNAPSHOTS: "10"
+        run: |
+          set -euo pipefail
+          # Only the programs the checks run with no arguments of their
+          # own; the whole set is the conformance job's.
+          mkdir -p "$RUNNER_TEMP/progs"; cp "$JPROGS/hello-std" "$RUNNER_TEMP/progs/"
+          JPROGS=$RUNNER_TEMP/progs tests/nested-kvm/host.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: kvm-functional-log
+          path: target/nested-kvm/host/host.log
+          retention-days: 14
+
+  kvm-conformance:
+    name: KVM x86_64 kernel conformance suite
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Host
+        run: |
+          set -euo pipefail
+          sudo chmod 666 /dev/kvm
+          rustup target add x86_64-unknown-linux-musl
+      - name: Build Spark
+        run: cargo build --locked --release -p spark --target x86_64-unknown-linux-musl
+      - id: kernel
+        uses: ./.github/actions/kernel-fixtures
+        with:
+          arch: x86_64
+      - name: The kernel's suite, every test, on Spark
+        working-directory: ${{ steps.kernel.outputs.source }}
+        env:
+          JK_SPARK: ${{ github.workspace }}/target/x86_64-unknown-linux-musl/release/spark
+        run: |
+          set -euo pipefail
+          cargo xtask test --arch x86_64 --vmm spark 2>&1 | tee "$RUNNER_TEMP/suite.log"
+          # A test the suite skips (a missing tool) is a hole in what this
+          # job claims; it is reported, and the count is kept in the log.
+          { echo '### Kernel suite on Spark (KVM x86_64)'; echo '```'; tail -n 15 "$RUNNER_TEMP/suite.log"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: kvm-conformance-log
+          path: ${{ runner.temp }}/suite.log
+          retention-days: 14
+
+  performance:
+    name: Performance A/B
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - run: |
+          sudo chmod 666 /dev/kvm
+          rustup target add x86_64-unknown-linux-musl
+      - id: kernel
+        uses: ./.github/actions/kernel-fixtures
+        with:
+          arch: x86_64
+      - name: Build A (the base) and B (this change)
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          cargo build --locked --release -p spark --target x86_64-unknown-linux-musl
+          cp target/x86_64-unknown-linux-musl/release/spark "$RUNNER_TEMP/spark-b"
+          git worktree add "$RUNNER_TEMP/base" "$BASE"
+          (cd "$RUNNER_TEMP/base" && cargo build --locked --release -p spark --target x86_64-unknown-linux-musl)
+          cp "$RUNNER_TEMP/base/target/x86_64-unknown-linux-musl/release/spark" "$RUNNER_TEMP/spark-a"
+      - name: Boot time and memory
+        env:
+          KERNEL: ${{ steps.kernel.outputs.kernel }}
+          PROGRAMS: ${{ steps.kernel.outputs.programs }}
+        # Shared runners are noisy: the result is reported, not enforced.
+        # On a dedicated machine (hardware.yml) the same script runs with
+        # --strict.
+        run: >
+          python3 tests/perf/ab.py --a "$RUNNER_TEMP/spark-a" --b "$RUNNER_TEMP/spark-b"
+          --kernel "$KERNEL" --program "$PROGRAMS/hello-std" --runs 40 --json "$RUNNER_TEMP/ab.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: performance-ab
+          path: ${{ runner.temp }}/ab.json
+          retention-days: 30

@@ -1,0 +1,70 @@
+name: Jerboa kernel fixtures
+description: >
+  Checks out the Jerboa kernel at the commit tests/kernel.rev pins, and
+  builds the kernel and its test programs for one architecture.
+inputs:
+  arch:
+    description: x86_64 or aarch64
+    required: true
+outputs:
+  source:
+    description: The kernel's checkout (for cargo xtask)
+    value: ${{ steps.build.outputs.source }}
+  kernel:
+    description: The kernel, an ELF file
+    value: ${{ steps.build.outputs.kernel }}
+  programs:
+    description: A directory of the test programs, static Linux executables
+    value: ${{ steps.build.outputs.programs }}
+runs:
+  using: composite
+  steps:
+    - name: Read the pinned commit
+      id: rev
+      shell: bash
+      run: |
+        set -euo pipefail
+        sed -n 's/^\(repository\|commit\)=//p' tests/kernel.rev | paste -sd' ' | {
+          read -r repository commit
+          [[ $repository =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ && $commit =~ ^[0-9a-f]{40}$ ]]
+          echo "repository=$repository" >> "$GITHUB_OUTPUT"
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+        }
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        repository: ${{ steps.rev.outputs.repository }}
+        ref: ${{ steps.rev.outputs.commit }}
+        path: jerboa-kernel
+        persist-credentials: false
+    - name: Build the kernel and its test programs
+      id: build
+      shell: bash
+      working-directory: jerboa-kernel
+      env:
+        ARCH: ${{ inputs.arch }}
+      run: |
+        set -euo pipefail
+        # The C test programs need the cross compiler of the other
+        # architecture; the native one is the runner's gcc.
+        machine=$(uname -m); [ "$machine" != arm64 ] || machine=aarch64
+        if [ "$RUNNER_OS" = Linux ] && [ "$ARCH" != "$machine" ]; then
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq "gcc-${ARCH//_/-}-linux-gnu" > /dev/null
+        fi
+        cargo xtask build --arch "$ARCH"
+        kernel=$PWD/target/$( [ "$ARCH" = x86_64 ] && echo x86_64-unknown-none || echo aarch64-unknown-none-softfloat )/debug/jkernel
+        test -f "$kernel"
+        programs=$RUNNER_TEMP/programs-$ARCH; rm -rf "$programs"; mkdir -p "$programs"
+        # Every executable ELF the build left for this architecture.
+        find user/target -type f -perm -u+x \( -path "*${ARCH}*" -o -path "*go-$( [ "$ARCH" = x86_64 ] && echo amd64 || echo arm64 )*" \) \
+          ! -path '*/build/*' ! -path '*/deps/*' ! -name '*.d' -print0 |
+          while IFS= read -r -d '' f; do
+            if head -c 4 "$f" | grep -q $'\x7fELF'; then cp "$f" "$programs/"; fi
+          done
+        test -f "$programs/hello-std"
+        echo "built $(ls "$programs" | wc -l) programs: $(ls "$programs" | tr '\n' ' ')"
+        {
+          echo "source=$PWD"
+          echo "kernel=$kernel"
+          echo "programs=$programs"
+        } >> "$GITHUB_OUTPUT"
