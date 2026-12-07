@@ -51,6 +51,7 @@ const DAMAGED: Error = Error {
 /// # Safety
 /// `T` must be a plain C structure of integers without padding that
 /// matters: every KVM state structure used here is.
+#[cfg(target_arch = "x86_64")]
 unsafe fn bytes_of<T>(value: &T) -> &[u8] {
     // SAFETY: `value` is a valid reference, readable for its whole size.
     unsafe { std::slice::from_raw_parts(std::ptr::from_ref(value).cast::<u8>(), size_of::<T>()) }
@@ -61,6 +62,7 @@ unsafe fn bytes_of<T>(value: &T) -> &[u8] {
 /// # Safety
 /// Every bit pattern must be a valid `T`: true of the KVM state structures,
 /// which hold only integers.
+#[cfg(target_arch = "x86_64")]
 unsafe fn from_bytes<T>(r: &mut Reader) -> Result<T> {
     let data = r.bytes().map_err(damaged)?;
     if data.len() != size_of::<T>() {
@@ -121,7 +123,7 @@ mod arch {
         let fd = &vcpu.fd;
         let mut w = Writer::new();
         w.raw(VCPU_MAGIC);
-        // SAFETY (every `bytes_of` below): plain KVM state structures.
+        // SAFETY: every `bytes_of` below reads a plain KVM state structure.
         unsafe {
             w.bytes(bytes_of(
                 &fd.get_mp_state().map_err(err("KVM_GET_MP_STATE"))?,
@@ -188,7 +190,7 @@ mod arch {
     pub fn restore_vcpu(vcpu: &mut KvmVcpu, state: &[u8]) -> Result<()> {
         let mut r = Reader::new(state);
         header(&mut r, VCPU_MAGIC)?;
-        // SAFETY (every `from_bytes` below): plain KVM state structures,
+        // SAFETY: every `from_bytes` below makes a plain KVM state structure,
         // valid for any bit pattern; the kernel checks their contents.
         let (mp_state, regs, sregs, xsave, xcrs, debug, lapic, events) = unsafe {
             (

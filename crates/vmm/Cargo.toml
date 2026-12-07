@@ -1,5 +1,6 @@
 [package]
 name = "spark"
+publish = false
 description = "Spark: the microVM monitor behind Jerboa on macOS, Linux and Windows"
 version.workspace = true
 edition.workspace = true

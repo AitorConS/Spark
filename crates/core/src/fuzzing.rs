@@ -572,14 +572,14 @@ impl Generator {
     pub fn new(seed: u64) -> Self {
         Self(seed.max(1))
     }
-    pub fn next(&mut self) -> u64 {
+    pub fn next_u64(&mut self) -> u64 {
         self.0 ^= self.0 >> 12;
         self.0 ^= self.0 << 25;
         self.0 ^= self.0 >> 27;
         self.0.wrapping_mul(0x2545_f491_4f6c_dd1d)
     }
     pub fn below(&mut self, n: usize) -> usize {
-        (self.next() % n.max(1) as u64) as usize
+        (self.next_u64() % n.max(1) as u64) as usize
     }
 
     /// Changes `input` a little, the way a fuzzer without coverage does:
@@ -601,12 +601,12 @@ impl Generator {
         ];
         for _ in 0..1 + self.below(4) {
             if input.is_empty() {
-                input.push(self.next() as u8);
+                input.push(self.next_u64() as u8);
             }
             let at = self.below(input.len());
             match self.below(8) {
                 0 => input[at] ^= 1 << self.below(8),
-                1 => input[at] = self.next() as u8,
+                1 => input[at] = self.next_u64() as u8,
                 2 => {
                     let value = INTERESTING[self.below(INTERESTING.len())].to_le_bytes();
                     let size = [1, 2, 4, 8][self.below(4)];
@@ -615,13 +615,13 @@ impl Generator {
                     }
                 }
                 3 => {
-                    let value = (self.next() as u8 % 35).wrapping_sub(17);
+                    let value = (self.next_u64() as u8 % 35).wrapping_sub(17);
                     input[at] = input[at].wrapping_add(value);
                 }
                 4 => input.truncate(at),
                 5 => {
                     let n = 1 + self.below(16);
-                    let fresh: Vec<u8> = (0..n).map(|_| self.next() as u8).collect();
+                    let fresh: Vec<u8> = (0..n).map(|_| self.next_u64() as u8).collect();
                     input.splice(at..at, fresh);
                 }
                 6 => {
@@ -661,7 +661,7 @@ pub fn stress(
         // drifts towards short, meaningless inputs.
         let mut input = match generator.below(16) {
             0 => (0..generator.below(max_len.min(256)))
-                .map(|_| generator.next() as u8)
+                .map(|_| generator.next_u64() as u8)
                 .collect(),
             1..=8 if !seeds.is_empty() => seeds[generator.below(seeds.len())].clone(),
             _ => pool[generator.below(pool.len())].clone(),

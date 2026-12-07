@@ -1,5 +1,6 @@
 [package]
 name = "spark-usernet"
+publish = false
 description = "Spark VMM: user-mode network (NAT, port forwards, DNS and egress policy) as an isolated process"
 version.workspace = true
 edition.workspace = true

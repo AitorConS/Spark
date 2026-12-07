@@ -19,8 +19,8 @@
 use spark_usernet::frame::{push_frame, read_frame};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const RECONNECT: Duration = Duration::from_secs(1);

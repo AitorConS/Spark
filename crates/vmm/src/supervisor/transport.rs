@@ -99,11 +99,11 @@ mod windows {
     use std::time::Duration;
     use windows_sys::Win32::Foundation::{HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation};
     use windows_sys::Win32::Networking::WinSock::{
-        AF_UNIX, INVALID_SOCKET, SD_SEND, SO_RCVTIMEO, SO_SNDTIMEO, SOCK_STREAM, SOCKADDR,
-        SOCKADDR_UN, SOCKET, SOL_SOCKET, SOMAXCONN, WSA_FLAG_NO_HANDLE_INHERIT,
-        WSA_FLAG_OVERLAPPED, WSADATA, WSAGetLastError, WSASocketW, WSAStartup, accept,
-        POLLRDNORM, SD_BOTH, WSAPOLLFD, WSAPoll, bind as bind_socket, closesocket, connect as connect_socket, listen, recv, send,
-        setsockopt, shutdown,
+        AF_UNIX, INVALID_SOCKET, POLLRDNORM, SD_BOTH, SD_SEND, SO_RCVTIMEO, SO_SNDTIMEO,
+        SOCK_STREAM, SOCKADDR, SOCKADDR_UN, SOCKET, SOL_SOCKET, SOMAXCONN,
+        WSA_FLAG_NO_HANDLE_INHERIT, WSA_FLAG_OVERLAPPED, WSADATA, WSAGetLastError, WSAPOLLFD,
+        WSAPoll, WSASocketW, WSAStartup, accept, bind as bind_socket, closesocket,
+        connect as connect_socket, listen, recv, send, setsockopt, shutdown,
     };
 
     fn last() -> io::Error {

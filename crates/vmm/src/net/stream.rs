@@ -239,6 +239,7 @@ impl Link {
     }
 
     /// Whether a connection is up.
+    #[cfg(test)]
     pub fn connected(&self) -> bool {
         self.tx.lock().unwrap().connected
     }

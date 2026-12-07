@@ -14,8 +14,12 @@ pub struct AnonMapping {
     len: usize,
 }
 
-// SAFETY: the mapping is plain memory owned by this value.
+// SAFETY: the mapping is plain memory owned by this value, not tied to the
+// thread that made it; it is unmapped once, on drop.
 unsafe impl Send for AnonMapping {}
+// SAFETY: a shared reference only hands out the pointer and length; the
+// memory behind them is guest memory, shared between threads by design and
+// only reached through bounded raw copies.
 unsafe impl Sync for AnonMapping {}
 
 impl AnonMapping {

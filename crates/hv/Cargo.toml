@@ -1,5 +1,6 @@
 [package]
 name = "spark-hv"
+publish = false
 description = "Spark VMM: the hypervisor interface and its KVM, Hypervisor.framework and WHP backends"
 version.workspace = true
 edition.workspace = true

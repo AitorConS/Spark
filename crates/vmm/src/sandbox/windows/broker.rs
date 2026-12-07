@@ -112,6 +112,7 @@ pub struct VmSid(PSID, String);
 
 // SAFETY: the SID is immutable memory owned by this value.
 unsafe impl Send for VmSid {}
+// SAFETY: as above; shared references only read it.
 unsafe impl Sync for VmSid {}
 
 impl VmSid {
@@ -372,6 +373,7 @@ pub struct Job(HANDLE);
 
 // SAFETY: a kernel handle, usable from any thread.
 unsafe impl Send for Job {}
+// SAFETY: as above; the kernel serialises calls on the handle.
 unsafe impl Sync for Job {}
 
 impl Job {
@@ -415,6 +417,7 @@ pub struct Confined {
 
 // SAFETY: a kernel handle, usable from any thread.
 unsafe impl Send for Confined {}
+// SAFETY: as above; the kernel serialises calls on the handle.
 unsafe impl Sync for Confined {}
 
 impl Confined {
@@ -657,6 +660,8 @@ fn initial_token() -> Result<HANDLE, String> {
 /// handles in `standard` as its standard input, output and error and
 /// inherits those and `extra`, nothing else. `environment` replaces
 /// variables of this process's environment (`None` removes one).
+// Each argument is a distinct input of the Win32 launch; a struct would only rename them.
+#[allow(clippy::too_many_arguments)]
 pub fn spawn(
     identity: Identity,
     sid: &VmSid,

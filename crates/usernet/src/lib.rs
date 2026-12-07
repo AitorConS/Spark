@@ -55,7 +55,7 @@ pub fn run(
 /// what it does not need.
 pub fn run_confined(
     config: Config,
-    mut input: impl Read + Send + 'static,
+    input: impl Read + Send + 'static,
     mut output: impl Write + Send + 'static,
     stats_file: Option<PathBuf>,
     confine: impl FnOnce() -> Result<(), String>,

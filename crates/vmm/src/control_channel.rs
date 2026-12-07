@@ -294,6 +294,7 @@ impl Channel {
     }
 
     /// Keeps the channel alive; the guest does not answer.
+    #[cfg(test)]
     pub fn ping(&self, value: u64) -> bool {
         self.state.lock().unwrap().configured && self.send(&HostMessage::Ping(value))
     }

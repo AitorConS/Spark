@@ -1113,9 +1113,10 @@ mod imp {
 
         pub fn links(path: &Path) -> io::Result<u64> {
             let file = open_nofollow(path)?;
-            // SAFETY: every bit pattern is valid; a valid handle and
-            // out-pointer.
+            // SAFETY: every bit pattern of this plain-integer struct is valid.
             let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+            // SAFETY: `file` is an open handle for the whole call and `info`
+            // is a valid, writable out-pointer of the right type.
             if unsafe { GetFileInformationByHandle(file.as_raw_handle() as HANDLE, &mut info) } == 0
             {
                 return Err(io::Error::last_os_error());
@@ -1196,8 +1197,10 @@ mod imp {
         fn registry_text(subkey: &str, value: &str) -> Result<String, String> {
             let data = registry(subkey, value, RRF_RT_REG_SZ)?;
             let units: Vec<u16> = data
-                .chunks_exact(2)
-                .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|c| u16::from_le_bytes(*c))
                 .take_while(|&u| u != 0)
                 .collect();
             Ok(String::from_utf16_lossy(&units))

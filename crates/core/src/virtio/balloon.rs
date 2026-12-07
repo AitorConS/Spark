@@ -211,8 +211,10 @@ impl Balloon {
                     run.mem.read(segment.addr, &mut bytes)?;
                     numbers.extend(
                         bytes
-                            .chunks_exact(4)
-                            .map(|c| u32::from_le_bytes(c.try_into().unwrap())),
+                            .as_chunks::<4>()
+                            .0
+                            .iter()
+                            .map(|c| u32::from_le_bytes(*c)),
                     );
                 }
                 if index == INFLATE {
@@ -309,7 +311,9 @@ impl Balloon {
         // buffer a driver posts may be a placeholder shorter than one.
         Ok(Some(
             bytes
-                .chunks_exact(10)
+                .as_chunks::<10>()
+                .0
+                .iter()
                 .map(|e| {
                     (
                         u16::from_le_bytes([e[0], e[1]]),

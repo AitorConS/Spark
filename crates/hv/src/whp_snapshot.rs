@@ -147,14 +147,15 @@ const EVENTS: [WHV_REGISTER_NAME; 5] = [
 /// they are looked up, not linked: a host without them still runs VMs and
 /// only reports that it cannot capture them.
 pub(super) struct Api {
-    suspend_time: unsafe extern "system" fn(WHV_PARTITION_HANDLE) -> HRESULT,
-    resume_time: unsafe extern "system" fn(WHV_PARTITION_HANDLE) -> HRESULT,
+    suspend_time: PartitionTime,
+    resume_time: PartitionTime,
     get_xsave: GetState,
     set_xsave: SetState,
     get_apic: GetState,
     set_apic: SetState,
 }
 
+type PartitionTime = unsafe extern "system" fn(WHV_PARTITION_HANDLE) -> HRESULT;
 type GetState =
     unsafe extern "system" fn(WHV_PARTITION_HANDLE, u32, *mut c_void, u32, *mut u32) -> HRESULT;
 type SetState = unsafe extern "system" fn(WHV_PARTITION_HANDLE, u32, *const c_void, u32) -> HRESULT;
@@ -170,22 +171,22 @@ pub(super) fn api() -> Option<&'static Api> {
         // the platform's header declares it.
         unsafe {
             Some(Api {
-                suspend_time: std::mem::transmute::<*mut c_void, _>(find(
+                suspend_time: std::mem::transmute::<*mut c_void, PartitionTime>(find(
                     c"WHvSuspendPartitionTime",
                 )?),
-                resume_time: std::mem::transmute::<*mut c_void, _>(find(
+                resume_time: std::mem::transmute::<*mut c_void, PartitionTime>(find(
                     c"WHvResumePartitionTime",
                 )?),
-                get_xsave: std::mem::transmute::<*mut c_void, _>(find(
+                get_xsave: std::mem::transmute::<*mut c_void, GetState>(find(
                     c"WHvGetVirtualProcessorXsaveState",
                 )?),
-                set_xsave: std::mem::transmute::<*mut c_void, _>(find(
+                set_xsave: std::mem::transmute::<*mut c_void, SetState>(find(
                     c"WHvSetVirtualProcessorXsaveState",
                 )?),
-                get_apic: std::mem::transmute::<*mut c_void, _>(find(
+                get_apic: std::mem::transmute::<*mut c_void, GetState>(find(
                     c"WHvGetVirtualProcessorInterruptControllerState2",
                 )?),
-                set_apic: std::mem::transmute::<*mut c_void, _>(find(
+                set_apic: std::mem::transmute::<*mut c_void, SetState>(find(
                     c"WHvSetVirtualProcessorInterruptControllerState2",
                 )?),
             })
@@ -280,9 +281,9 @@ fn take_registers(
         let raw = r.raw(16).map_err(damaged)?;
         // SAFETY: every bit pattern is a valid WHV_REGISTER_VALUE.
         let mut value: WHV_REGISTER_VALUE = unsafe { std::mem::zeroed() };
-        for (i, dword) in raw.chunks_exact(4).enumerate() {
+        for (i, dword) in raw.as_chunks::<4>().0.iter().enumerate() {
             // SAFETY: writing plain integers of the union.
-            unsafe { value.Reg128.Dword[i] = u32::from_le_bytes(dword.try_into().unwrap()) };
+            unsafe { value.Reg128.Dword[i] = u32::from_le_bytes(*dword) };
         }
         names.push(name);
         values.push(value);

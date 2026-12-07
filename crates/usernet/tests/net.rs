@@ -724,18 +724,26 @@ fn a_gratuitous_arp_of_the_guest_is_heard_at_once() {
              "guest_addr":"10.0.2.15","guest_port":80}}]"#
     );
     let mut sim = Sim::start(&policy, &forwards);
-    let _client = std::thread::spawn(move || loop {
-        if let Ok(stream) = TcpStream::connect(("127.0.0.1", host_port)) {
-            std::thread::sleep(Duration::from_secs(5));
-            drop(stream);
-            return;
+    let _client = std::thread::spawn(move || {
+        loop {
+            if let Ok(stream) = TcpStream::connect(("127.0.0.1", host_port)) {
+                std::thread::sleep(Duration::from_secs(5));
+                drop(stream);
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(5));
         }
-        std::thread::sleep(Duration::from_millis(5));
     });
     // The network asks for the guest, which does not answer yet.
-    let asks_for_the_guest =
-        |f: &[u8]| f.len() >= 42 && f[12..14] == [8, 6] && f[20..22] == [0, 1] && f[38..42] == GUEST.octets();
-    unheard(&mut sim, Duration::from_secs(10), "an ARP request for the guest", asks_for_the_guest);
+    let asks_for_the_guest = |f: &[u8]| {
+        f.len() >= 42 && f[12..14] == [8, 6] && f[20..22] == [0, 1] && f[38..42] == GUEST.octets()
+    };
+    unheard(
+        &mut sim,
+        Duration::from_secs(10),
+        "an ARP request for the guest",
+        asks_for_the_guest,
+    );
     // Its card comes up and it announces itself; the connection follows
     // without waiting for the network to ask again (a second later).
     let mut announce = arp_request(GUEST);
@@ -750,7 +758,12 @@ fn a_gratuitous_arp_of_the_guest_is_heard_at_once() {
             && f[36..38] == 80u16.to_be_bytes()
             && f[47] & 0x02 != 0
     };
-    unheard(&mut sim, Duration::from_secs(5), "the SYN to the guest", syn_to_the_guest);
+    unheard(
+        &mut sim,
+        Duration::from_secs(5),
+        "the SYN to the guest",
+        syn_to_the_guest,
+    );
     assert!(
         announced.elapsed() < Duration::from_millis(500),
         "the SYN came {:?} after the announcement",

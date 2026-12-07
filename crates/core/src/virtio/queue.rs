@@ -594,7 +594,8 @@ mod tests {
 
     #[test]
     fn rejects_malformed_chains_without_consuming_them() {
-        let cases: Vec<(&str, Box<dyn Fn(&mut Driver)>, QueueError)> = vec![
+        type Case = (&'static str, Box<dyn Fn(&mut Driver)>, QueueError);
+        let cases: Vec<Case> = vec![
             (
                 "cycle",
                 Box::new(|d| {

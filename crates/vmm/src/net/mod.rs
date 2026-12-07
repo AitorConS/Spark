@@ -15,6 +15,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Condvar, Mutex};
 use std::thread::JoinHandle;
+#[cfg(any(unix, test))]
 use std::time::Duration;
 use stream::Link;
 
@@ -37,7 +38,8 @@ impl Stop {
     }
 
     /// Sleeps for `time`, or less when asked to stop. Returns true when
-    /// stopping.
+    /// stopping. Only the Unix socket backend waits to reconnect.
+    #[cfg(any(unix, test))]
     pub fn sleep(&self, time: Duration) -> bool {
         let guard = self.lock.lock().unwrap();
         let _ = self
@@ -95,7 +97,6 @@ pub fn launch_helper(
 /// A VM's network device with its backend running.
 pub struct Network {
     net: Arc<Net>,
-    link: Arc<Link>,
     stop: Arc<Stop>,
     thread: Option<JoinHandle<()>>,
 }
@@ -133,7 +134,6 @@ impl Network {
         .map_err(|e| format!("network: {e}"))?;
         Ok(Self {
             net,
-            link,
             stop,
             thread: Some(thread),
         })
@@ -141,10 +141,6 @@ impl Network {
 
     pub fn device(&self) -> Arc<Net> {
         self.net.clone()
-    }
-
-    pub fn link(&self) -> &Link {
-        &self.link
     }
 
     /// Stops the backend and the device. Idempotent.

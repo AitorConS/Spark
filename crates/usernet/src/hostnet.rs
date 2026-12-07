@@ -51,10 +51,12 @@ fn read_networks() -> io::Result<Vec<Network>> {
         // SAFETY: `cursor` is a node of the list `getifaddrs` returned.
         let entry = unsafe { &*cursor };
         cursor = entry.ifa_next;
-        // SAFETY: checked for null before reading the family.
-        if entry.ifa_addr.is_null()
-            || i32::from(unsafe { (*entry.ifa_addr).sa_family }) != libc::AF_INET
-        {
+        if entry.ifa_addr.is_null() {
+            continue;
+        }
+        // SAFETY: a non-null address of a node `getifaddrs` returned.
+        let family = unsafe { (*entry.ifa_addr).sa_family };
+        if i32::from(family) != libc::AF_INET {
             continue;
         }
         let Some(address) = v4(entry.ifa_addr) else {

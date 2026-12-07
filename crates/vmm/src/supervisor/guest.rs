@@ -50,7 +50,9 @@ impl EventsEnd {
     /// over.
     fn program(&self, grace: Duration) -> Option<i32> {
         let ended = self.ended.lock().unwrap();
-        let _ = self.change.wait_timeout_while(ended, grace, |ended| !*ended);
+        let _ = self
+            .change
+            .wait_timeout_while(ended, grace, |ended| !*ended);
         *self.program.lock().unwrap()
     }
 }

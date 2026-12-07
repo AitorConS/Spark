@@ -575,7 +575,7 @@ pub fn restrict_to_user(path: &Path) -> io::Result<()> {
     let mut used = 0u32;
     // SAFETY: `user` is writable for the size given. The string SID and
     // the descriptor are allocated by the system and freed below.
-    let result = unsafe {
+    unsafe {
         let got = GetTokenInformation(
             token,
             TokenUser,
@@ -640,8 +640,7 @@ pub fn restrict_to_user(path: &Path) -> io::Result<()> {
         CloseHandle(object);
         LocalFree(descriptor);
         if set == 0 { Err(error) } else { Ok(()) }
-    };
-    result
+    }
 }
 
 /// The VMM's work directory, held open from before it confines itself.

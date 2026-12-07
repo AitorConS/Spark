@@ -1,5 +1,6 @@
 [package]
 name = "spark-core"
+publish = false
 description = "Spark VMM: device model, virtio, loaders and policies, independent of any hypervisor"
 version.workspace = true
 edition.workspace = true

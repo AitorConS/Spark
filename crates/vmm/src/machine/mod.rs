@@ -269,7 +269,8 @@ impl Control {
     }
 
     /// Turns on a vCPU the guest asked for. Returns false when it is
-    /// already on.
+    /// already on. Only Arm guests start vCPUs this way (PSCI `CPU_ON`).
+    #[cfg(target_arch = "aarch64")]
     pub fn power_on(&self, index: usize, entry: u64, arg: u64) -> Option<bool> {
         let mut cpus = self.cpus.lock().unwrap();
         let slot = cpus.start.get_mut(index)?;
@@ -388,9 +389,15 @@ pub struct Wiring<'a> {
     pub chip: Arc<dyn IrqChip>,
     pub console: Arc<ConsoleRing>,
     pub control: Arc<Control>,
+    // Only the Arm layout places devices on the MMIO bus or in guest memory.
+    #[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
     pub mmio: &'a mut Bus,
     /// x86 I/O ports.
+    // Only the x86 layout has an I/O port space.
+    #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
     pub ports: &'a mut Bus,
+    // Only the Arm layout places devices on the MMIO bus or in guest memory.
+    #[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
     pub mem: &'a GuestMemory,
     pub pci: &'a mut PciHost,
     pub pci_mmio: u64,

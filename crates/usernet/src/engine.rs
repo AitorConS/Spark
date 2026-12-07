@@ -135,7 +135,7 @@ impl phy::Device for Wire {
     }
 
     fn transmit(&mut self, _: SmolInstant) -> Option<WireTx<'_>> {
-        (self.tx.len() < MAX_OUTPUT).then(|| WireTx(self))
+        (self.tx.len() < MAX_OUTPUT).then_some(WireTx(self))
     }
 
     fn capabilities(&self) -> DeviceCapabilities {
@@ -492,7 +492,7 @@ impl Engine {
             // when it probes for duplicates.
             Guest::Arp { target } => {
                 if target == self.cfg.gateway || target == self.cfg.dns_ip {
-                    self.to_stack(frame);
+                    self.feed_stack(frame);
                 } else if let Some(reply) = self.announcement(&frame) {
                     // smoltcp learns neighbours only from ARP aimed at its
                     // own addresses. Without this, a guest that announces
@@ -500,7 +500,7 @@ impl Engine {
                     // connection waiting for it (a published port reached
                     // during the boot) waits for the next ARP retry, a
                     // second later.
-                    self.to_stack(reply);
+                    self.feed_stack(reply);
                 } else {
                     self.stats.drop_unsupported += 1;
                 }
@@ -509,7 +509,7 @@ impl Engine {
                 // The router answers pings; there is no way to send one to
                 // the outside without privileges.
                 if src == self.cfg.guest_ip && (dst == self.cfg.gateway || dst == self.cfg.dns_ip) {
-                    self.to_stack(frame);
+                    self.feed_stack(frame);
                 } else {
                     self.stats.drop_unsupported += 1;
                 }
@@ -530,13 +530,13 @@ impl Engine {
                     // While the host connection is pending, the guest's
                     // retransmitted SYNs are simply not answered yet.
                     if self.tcp.get(token).is_some_and(|f| f.socket.is_some()) {
-                        self.to_stack(frame);
+                        self.feed_stack(frame);
                     }
                 } else if flags & (TCP_SYN | TCP_ACK | TCP_RST | TCP_FIN) == TCP_SYN {
                     self.open_outbound(tuple, frame);
                 } else {
                     // Not part of any flow: the stack answers with a reset.
-                    self.to_stack(frame);
+                    self.feed_stack(frame);
                 }
             }
             Guest::Udp {
@@ -588,7 +588,7 @@ impl Engine {
         Some(reply)
     }
 
-    fn to_stack(&mut self, frame: Vec<u8>) {
+    fn feed_stack(&mut self, frame: Vec<u8>) {
         if self.wire.rx.len() >= MAX_INPUT_FRAMES {
             self.stats.drop_input_overflow += 1;
         } else {
@@ -601,22 +601,22 @@ impl Engine {
         let (_, dst, dst_port) = tuple;
         let Some(host) = self.translate(dst, dst_port) else {
             // With no socket listening, the stack refuses the connection.
-            return self.to_stack(syn);
+            return self.feed_stack(syn);
         };
         // The policy speaks before any host socket exists.
         if !self.permits(Protocol::Tcp, host) {
             self.stats.drop_policy_tcp += 1;
-            return self.to_stack(syn);
+            return self.feed_stack(syn);
         }
         if self.tcp.len() >= MAX_TCP_FLOWS || self.connecting >= MAX_TCP_CONNECTING {
             self.stats.drop_flow_limit += 1;
-            return self.to_stack(syn);
+            return self.feed_stack(syn);
         }
         let mut stream = match TcpStream::connect(SocketAddr::V4(host)) {
             Ok(stream) => stream,
             Err(_) => {
                 self.stats.tcp_connect_failed += 1;
-                return self.to_stack(syn);
+                return self.feed_stack(syn);
             }
         };
         let token = self.token(Owner::Tcp);
@@ -632,7 +632,7 @@ impl Engine {
         {
             self.owners.remove(&token);
             self.stats.tcp_connect_failed += 1;
-            return self.to_stack(syn);
+            return self.feed_stack(syn);
         }
         let now = Instant::now();
         self.connecting += 1;
@@ -712,7 +712,7 @@ impl Engine {
         }
         // Now the SYN is answered: by the new socket, or with a reset.
         if let Some(syn) = syn {
-            self.to_stack(syn);
+            self.feed_stack(syn);
         }
     }
 
@@ -1194,7 +1194,7 @@ impl Engine {
             }
             self.remove_tcp(token);
             if let Some(syn) = syn {
-                self.to_stack(syn);
+                self.feed_stack(syn);
             }
         }
         let quiet: Vec<usize> = self

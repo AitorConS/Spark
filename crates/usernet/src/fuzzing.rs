@@ -147,7 +147,7 @@ mod tests {
         let mut ran = 0u64;
         stress("usernet", stress_seed(60), count, 4096, &[seed()], |data| {
             ran += 1;
-            if ran % 4096 == 0 {
+            if ran.is_multiple_of(4096) {
                 network = engine();
             }
             frames(&mut network, data);
