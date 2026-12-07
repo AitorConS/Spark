@@ -1344,7 +1344,18 @@ const RESOLVER_FILES: [&str; 4] = [
 /// root VMM gives the helper the VM's identity) it takes a user
 /// namespace of its own first; where the host allows none it is
 /// confined by Landlock and the filter only, as the VMM then is.
+///
+/// "Allows none" is judged by a whole attempt in a throwaway child, not by
+/// `unshare` alone: Ubuntu's AppArmor (24.04 and later, by default) lets
+/// the namespace be created and then refuses its identity map, which
+/// would leave the helper with no identity and no network.
 fn jail_helper(profile: &Profile) -> Result<(), String> {
+    if !is_root() && !user_namespace_works() {
+        eprintln!(
+            "spark: sandbox: network helper: this host gives no usable user namespace: no private root; confined by Landlock and the system-call filter only"
+        );
+        return Ok(());
+    }
     if !is_root() {
         // SAFETY: plain queries.
         let (uid, gid) = unsafe { (libc::geteuid(), libc::getegid()) };
