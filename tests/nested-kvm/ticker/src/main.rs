@@ -10,12 +10,19 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 fn step(x: u64) -> u64 {
-    x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+    x.wrapping_mul(6364136223846793005)
+        .wrapping_add(1442695040888963407)
 }
 
 fn main() {
-    let ticks: u64 = std::env::var("TICKS").ok().and_then(|v| v.parse().ok()).unwrap_or(200);
-    let threads: u64 = std::env::var("THREADS").ok().and_then(|v| v.parse().ok()).unwrap_or(4);
+    let ticks: u64 = std::env::var("TICKS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(200);
+    let threads: u64 = std::env::var("THREADS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(4);
     let start = Instant::now();
     let rounds = Arc::new(AtomicU64::new(0));
     let shared = Arc::new(Mutex::new(0u64));

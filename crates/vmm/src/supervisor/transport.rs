@@ -302,7 +302,7 @@ mod windows {
     /// Winsock does not wake a `recv` blocked on another thread when the
     /// socket is shut down, so a read waits for data in short slices
     /// (`WSAPoll`) and only then takes it, and a read after
-    /// [`Connection::hang_up`] ends as the end of the stream.
+    /// `Connection::hang_up` ends as the end of the stream.
     pub struct Client {
         socket: Arc<Socket>,
         closed: Arc<std::sync::atomic::AtomicBool>,

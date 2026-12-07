@@ -1,4 +1,4 @@
 self-hosted-runner:
-  # windows-11-arm is GitHub's (newer than actionlint's list); the others
+  # windows-11-arm and macos-26 are GitHub's (newer than actionlint's list); the others
   # are the labels of the machines hardware.yml runs on.
-  labels: [windows-11-arm, hvf, whp, kvm]
+  labels: [windows-11-arm, macos-26, hvf, whp, kvm]

@@ -42,7 +42,7 @@ pub const SECTOR: u64 = 512;
 /// Largest data payload of one request. Larger requests fail with `IOERR`.
 /// Data moves between guest memory and the disk without a copy, so this
 /// bounds one host call, not a buffer. A driver that honours `size_max`
-/// stays below `seg_max` × [`SIZE_MAX`] (63.5 MiB); one that ignores it
+/// stays below `seg_max` × `SIZE_MAX` (63.5 MiB); one that ignores it
 /// (the C kernel sends 28 MiB in 254 segments) still fits.
 pub const MAX_REQUEST_BYTES: u64 = 128 << 20;
 /// A chain past this is not a request the device will even parse.

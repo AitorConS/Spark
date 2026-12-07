@@ -1,7 +1,7 @@
 # Runs inside the Linux host, as root, from /jt. Every check prints
 # "JT: ok: ..." or "JT: FAIL: ..."; the last line is "JT: RESULT <n> failed".
 b=/bin/busybox
-cd /jt
+cd /jt || exit 1
 fails=0
 ok() { echo "JT: ok: $1"; }
 bad() { echo "JT: FAIL: $1"; fails=$((fails+1)); }

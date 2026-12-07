@@ -48,7 +48,7 @@ for tool in busybox sudo; do command -v $tool > /dev/null || { echo "needs $tool
 (cd "$root" && cargo build --locked --release -p spark --target $triple ${SPARK_FEATURES:+--features $SPARK_FEATURES})
 unit=
 if [ -n "${JT_TESTS:-}" ]; then
-  unit=$(cd "$root" && cargo test --locked --release -p spark --target $triple ${SPARK_FEATURES:+--features $SPARK_FEATURES} --no-run 2>&1 |
+  unit=$(cd "$root" && CARGO_TERM_COLOR=never cargo test --locked --release -p spark --target $triple ${SPARK_FEATURES:+--features $SPARK_FEATURES} --no-run 2>&1 |
     sed -n 's/.*Executable unittests src\/main.rs (\(.*\))/\1/p')
   [ -n "$unit" ] || { echo "no unit test binary" >&2; exit 1; }
 fi
@@ -86,6 +86,8 @@ fi
 if [ -n "${CKERNEL:-}" ] && [ -n "${CDISK:-}" ]; then sudo cp "$CKERNEL" /jt/ckernel.img; sudo cp "$CDISK" /jt/disk.img; fi
 
 status=0
+# The log is the invoking user's, written outside sudo on purpose.
+# shellcheck disable=SC2024
 sudo env PROG_TIMEOUT="${PROG_TIMEOUT:-120}" SNAPSHOTS="${SNAPSHOTS:-5}" TICKS="${TICKS:-120}" \
   timeout -k 10 "${JT_LIMIT:-1800}" sh /jt/test.sh > "$log" 2>&1 || status=$?
 cat "$log"

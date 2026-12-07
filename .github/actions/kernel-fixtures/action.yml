@@ -51,7 +51,7 @@ runs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq "gcc-${ARCH//_/-}-linux-gnu" > /dev/null
         fi
-        cargo xtask build --arch "$ARCH"
+        cargo xtask build --strict --arch "$ARCH"
         kernel=$PWD/target/$( [ "$ARCH" = x86_64 ] && echo x86_64-unknown-none || echo aarch64-unknown-none-softfloat )/debug/jkernel
         test -f "$kernel"
         programs=$RUNNER_TEMP/programs-$ARCH; rm -rf "$programs"; mkdir -p "$programs"

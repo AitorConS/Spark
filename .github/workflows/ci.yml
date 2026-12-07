@@ -115,7 +115,7 @@ jobs:
         include:
           - { name: Linux x86_64, os: ubuntu-24.04 }
           - { name: Linux ARM64, os: ubuntu-24.04-arm }
-          - { name: macOS ARM64, os: macos-15 }
+          - { name: macOS ARM64, os: macos-26 }
           - { name: Windows x86_64, os: windows-2025 }
           - { name: Windows ARM64, os: windows-11-arm }
     steps:
@@ -264,6 +264,9 @@ jobs:
           rustup target add x86_64-unknown-linux-musl
       - name: Build Spark
         run: cargo build --locked --release -p spark --target x86_64-unknown-linux-musl
+      # The conformance job keeps Ubuntu's default, which refuses user
+      # namespaces to unconfined programs: the host most users have.
+      # The functional job lifts it, for the jailed path.
       - id: kernel
         uses: ./.github/actions/kernel-fixtures
         with:
@@ -274,9 +277,11 @@ jobs:
           JK_SPARK: ${{ github.workspace }}/target/x86_64-unknown-linux-musl/release/spark
         run: |
           set -euo pipefail
-          cargo xtask test --arch x86_64 --vmm spark 2>&1 | tee "$RUNNER_TEMP/suite.log"
-          # A test the suite skips (a missing tool) is a hole in what this
-          # job claims; it is reported, and the count is kept in the log.
+          cargo xtask test --strict --arch x86_64 --vmm spark 2>&1 | tee "$RUNNER_TEMP/suite.log"
+          # --strict: a test this runner cannot run (a missing compiler or
+          # tool) fails the job instead of passing it by running less. What
+          # the suite skips by design (the control-channel tests, whose
+          # host is Spark itself here) stays a skip.
           { echo '### Kernel suite on Spark (KVM x86_64)'; echo '```'; tail -n 15 "$RUNNER_TEMP/suite.log"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()

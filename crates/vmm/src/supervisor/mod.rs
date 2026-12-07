@@ -14,7 +14,7 @@
 //!
 //! The API is the first Spark's (modelled on Firecracker's): the same
 //! endpoints, JSON shapes, state names and fault codes. Everything happens
-//! on one thread, in [`Supervisor::run`]: requests, the child's events and
+//! on one thread, in `Supervisor::run`: requests, the child's events and
 //! timers are handled strictly one after another, so the state machine has
 //! no interleavings to reason about. Other threads only do blocking I/O and
 //! feed that loop.
