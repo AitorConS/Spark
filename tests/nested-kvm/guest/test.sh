@@ -3,6 +3,8 @@
 b=/bin/busybox
 cd /jt || exit 1
 fails=0
+# Alpine's busybox has pgrep; Debian's and Ubuntu's static one does not.
+pg="$b pgrep"; $b --list | $b grep -qx pgrep || pg=pgrep
 ok() { echo "JT: ok: $1"; }
 bad() { echo "JT: FAIL: $1"; fails=$((fails+1)); }
 check() { if [ "$2" = "$3" ]; then ok "$1"; else bad "$1 (got '$2', wanted '$3')"; fi; }
@@ -64,9 +66,9 @@ cvm() { # name, who runs it (root or user), extra arguments
   if serves 13777; then ok "$name: the guest serves HTTP through the forward"; else bad "$name: no HTTP"; $b tail -5 /tmp/c.log; fi
   # Confined, the process started is the relay and the VMM is its child;
   # the network helper is the VMM's child either way.
-  case " $* " in *" --sandbox"*) vmm=$($b pgrep -P $pid | $b head -1);; *) vmm=$pid;; esac
+  case " $* " in *" --sandbox"*) vmm=$($pg -P $pid | $b head -1);; *) vmm=$pid;; esac
   vmm_filter=$(seccomp ${vmm:-0}); helper_filter=; helper=
-  for c in $($b pgrep -P ${vmm:-0}); do helper=$c; helper_filter=$(seccomp $c); done
+  for c in $($pg -P ${vmm:-0}); do helper=$c; helper_filter=$(seccomp $c); done
   case " $* " in *" --sandbox"*)
     uid=0; [ $who = root ] || uid=1000; case " $* " in *" --sandbox-id "*) uid=1000;; esac
     jail_checks "$name" $vmm $uid
@@ -100,7 +102,7 @@ if [ -f ckernel.img ]; then
   $b cp disk.img /tmp/d.img; $b chown 1000:1000 /tmp/d.img
   ./spark run --sandbox-id 1000:1000 --kernel ckernel.img --profile legacy --cpus 2 --memory 512 --disk /tmp/d.img --power-button --fw-cfg opt/uni/network=network --net-user user.json --mac 02:00:00:00:00:01 > /tmp/c.log 2>&1 &
   pid=$!; serves 13777 || bad "kill: no HTTP"
-  vmm=$($b pgrep -P $pid | $b head -1); helper=$($b pgrep -P $vmm | $b head -1)
+  vmm=$($pg -P $pid | $b head -1); helper=$($pg -P $vmm | $b head -1)
   $b kill -KILL $pid; wait $pid 2>/dev/null; $b sleep 0.5
   if [ -d /proc/$vmm ] || [ -d /proc/$helper ]; then bad "kill: the VMM or its helper outlived the relay"; else ok "kill: SIGKILL of the relay takes the VMM and its helper with it"; fi
   $b rm -rf /tmp/spark-*
@@ -111,7 +113,7 @@ if [ -f ckernel.img ]; then
   act() { api PUT /actions "{\"action_type\":\"$1\"}" > /dev/null; }
   sup --config-file config.json
   if waitstate Running && serves 18080; then ok "api: Running and serving"; else bad "api: start: $(api GET /)"; fi
-  relay=$($b pgrep -P $sp | $b head -1); jail_checks api "$($b pgrep -P $relay | $b head -1)" 1000
+  relay=$($pg -P $sp | $b head -1); jail_checks api "$($pg -P $relay | $b head -1)" 1000
   cg=$($b ls -d /sys/fs/cgroup/spark/spark-* 2>/dev/null | $b head -1)
   if [ -n "$cg" ] && [ "$($b cat $cg/memory.max)" -gt 0 ] 2>/dev/null && [ "$($b cat $cg/pids.max)" = 512 ] && [ "$($b wc -l < $cg/cgroup.procs)" -ge 2 ]; then
     ok "api: the VMM and its helper are in a cgroup with memory.max $($b cat $cg/memory.max)"; else bad "api: no cgroup: $cg $($b cat $cg/memory.max $cg/cgroup.procs 2>&1 | $b tr '\n' ' ')"; fi
@@ -142,7 +144,7 @@ if [ -f ckernel.img ]; then
   $b sleep 11; sup --config-file config.json
   if waitstate Running && serves 18080; then act Shutdown; waitstate Exited; fi; $b kill $sp; wait $sp 2>/dev/null
   # "Exited" is the VMM's word; its process and the relay end a moment later.
-  i=0; while $b pgrep -f vmm-child > /dev/null && [ $i -lt 100 ]; do $b sleep 0.1; i=$((i+1)); done
+  i=0; while $pg -f vmm-child > /dev/null && [ $i -lt 100 ]; do $b sleep 0.1; i=$((i+1)); done
   check "api: no cgroup is left behind" "$($b ls /sys/fs/cgroup/spark 2>/dev/null | $b grep -c '^spark-')" 0
   $b grep -iE "sandbox" /tmp/sup.err | $b head -3
 fi
@@ -178,7 +180,7 @@ if [ -f jkernel ] && [ -f extra/ticker ]; then
 J
   sup --config-file /tmp/tk.json
   if waitstate Running; then ok "ticker: Running"; else bad "ticker: start: $(api GET /) $($b tail -2 /tmp/sup.err)"; fi
-  relay=$($b pgrep -P $sp | $b head -1); vmm=$($b pgrep -P $relay | $b head -1)
+  relay=$($pg -P $sp | $b head -1); vmm=$($pg -P $relay | $b head -1)
   check "ticker: the VMM runs as the configured identity" "$($b grep Uid: /proc/$vmm/status | $b tr -s '\t' ' ')" "Uid: $jid $jid $jid $jid"
   check "ticker: the relay keeps two capabilities" "$($b grep CapEff: /proc/$relay/status | $b grep -o '[0-9a-f]*$')" 0000000000000022
   check "ticker: the relay is under a filter" "$(seccomp $relay)" 2
