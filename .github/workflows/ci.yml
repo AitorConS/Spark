@@ -50,9 +50,8 @@ jobs:
           shellcheck --shell=sh --severity=warning tests/nested-kvm/*.sh tests/nested-kvm/guest/test.sh tests/nested-kvm/guest/jinit
       - name: Python
         run: python3 -m py_compile tests/perf/ab.py
-      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
-        with:
-          tool: actionlint
+      - name: actionlint
+        run: GOBIN="$RUNNER_TEMP/bin" go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.7 && echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
       - name: Workflows
         run: actionlint
 
@@ -90,9 +89,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+      - uses: ./.github/actions/cargo-tool
         with:
-          tool: cargo-deny
+          crate: cargo-deny
+          version: 0.22.3
       - name: Licences, advisories, duplicates, sources
         run: cargo deny --all-features check
       - name: Advisories of the fuzzer's dependencies
@@ -150,9 +150,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+      - uses: ./.github/actions/cargo-tool
         with:
-          tool: cargo-llvm-cov
+          crate: cargo-llvm-cov
+          version: 0.9.4
       - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Unit tests and stress, measured
         run: |
@@ -174,9 +175,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+      - uses: ./.github/actions/cargo-tool
         with:
-          tool: cargo-fuzz
+          crate: cargo-fuzz
+          version: 0.13.2
       - run: rustup toolchain install nightly --profile minimal
       - name: Seeds (the harnesses write them) and the corpus of earlier runs
         run: |

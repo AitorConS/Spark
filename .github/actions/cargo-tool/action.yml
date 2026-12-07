@@ -1,0 +1,30 @@
+name: Cargo tool
+description: >
+  Installs a Rust tool from crates.io at an exact version, with its locked
+  dependencies, and keeps it in the cache. Only GitHub's own actions may
+  run in this repository, so tools come from source rather than from an
+  installer action.
+inputs:
+  crate:
+    required: true
+  version:
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      id: cache
+      with:
+        path: ${{ runner.temp }}/cargo-tools/${{ inputs.crate }}-${{ inputs.version }}
+        key: cargo-tool-${{ runner.os }}-${{ runner.arch }}-${{ inputs.crate }}-${{ inputs.version }}
+    - if: steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        CRATE: ${{ inputs.crate }}
+        VERSION: ${{ inputs.version }}
+      run: cargo install --locked "$CRATE@$VERSION" --root "$RUNNER_TEMP/cargo-tools/$CRATE-$VERSION"
+    - shell: bash
+      env:
+        CRATE: ${{ inputs.crate }}
+        VERSION: ${{ inputs.version }}
+      run: echo "$RUNNER_TEMP/cargo-tools/$CRATE-$VERSION/bin" >> "$GITHUB_PATH"
