@@ -1,4 +1,4 @@
-# The guest kernel Spark's CI boots: the Jerboa kernel, at this commit.
+# The guest kernel Spark's CI boots: the Jerboa kernel, at this commit (v0.1.0).
 # Changing it is a change to Spark's tests and goes through a pull request.
 repository=AitorConS/jerboa-kernel
-commit=a204a31774c38bb326afb280c603692b5dbef966
+commit=870cbde955b6aa2fbabaa5b8245ab9b6c0d2b260
