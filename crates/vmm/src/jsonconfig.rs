@@ -803,6 +803,9 @@ pub fn static_capabilities() -> Value {
         // `GET /`'s `exit_code` of a VM that ended cleanly is its program's
         // (the control channel's `EXIT`), not the VMM's own status.
         "program_exit_code": true,
+        // ARM64: the interrupt controller VMs get ("v3", or "v2" on a
+        // GIC-400 host, where snapshots are refused).
+        "gic": cfg!(target_arch = "aarch64").then(|| spark_hv::gic_version().name()),
     })
 }
 

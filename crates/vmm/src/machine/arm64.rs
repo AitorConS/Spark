@@ -49,9 +49,19 @@ fn power_button(spec: &VmSpec) -> bool {
 pub fn prepare(spec: &VmSpec, ram: Option<&std::fs::File>) -> Result<Prepared, String> {
     let ram_size = spec.memory_mib << 20;
     let mem = GuestMemory::new(vec![(fdt::RAM_BASE, super::guest_ram(ram, 0, ram_size)?)])?;
+    let version = spark_hv::gic_version();
+    if spec.cpus > version.max_cpus() {
+        return Err(format!(
+            "this host's VMs have a GICv2, which addresses at most {} vCPUs; {} asked",
+            version.max_cpus(),
+            spec.cpus
+        ));
+    }
     let gic = GicLayout {
+        version,
         distributor: fdt::GIC_DIST,
         redistributor: fdt::GIC_REDIST,
+        cpu_interface: fdt::GIC_CPU,
         msi_frame: fdt::GIC_V2M,
         msi_base: fdt::MSI_BASE,
         msi_count: fdt::MSI_COUNT,
@@ -85,6 +95,7 @@ pub fn prepare(spec: &VmSpec, ram: Option<&std::fs::File>) -> Result<Prepared, S
         seed: Some(&seed),
         contract_version: spark_core::CONTRACT_VERSION,
         initrd,
+        gic_v2: version == spark_hv::GicVersion::V2,
     })
     .map_err(|e| format!("device tree: {e:?}"))?;
     mem.write(fdt::RAM_BASE, &dtb)

@@ -43,14 +43,48 @@ pub type Result<T> = std::result::Result<T, Error>;
 pub struct VmConfig {
     pub cpus: u32,
     pub memory: GuestMemory,
-    /// ARM64: where the in-kernel GICv3 and its MSI frame live.
+    /// ARM64: which in-kernel GIC, and where it and its MSI frame live.
     pub gic: GicLayout,
+}
+
+/// The version of the ARM64 interrupt controller a VM gets.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum GicVersion {
+    /// System-register CPU interface and a redistributor per vCPU.
+    #[default]
+    V3,
+    /// Memory-mapped CPU interface, at most 8 vCPUs: what KVM gives on a
+    /// host whose own GIC cannot be virtualised as a GICv3 (GIC-400, as on
+    /// the Raspberry Pi 4 and 5).
+    V2,
+}
+
+impl GicVersion {
+    /// The most vCPUs this version can address.
+    pub fn max_cpus(self) -> u32 {
+        match self {
+            Self::V3 => u32::MAX,
+            Self::V2 => 8,
+        }
+    }
+
+    /// Its name in `--capabilities`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::V3 => "v3",
+            Self::V2 => "v2",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct GicLayout {
+    pub version: GicVersion,
     pub distributor: u64,
+    /// GICv3 only: the first redistributor; one frame per vCPU follows.
     pub redistributor: u64,
+    /// GICv2 only: the memory-mapped CPU interface.
+    pub cpu_interface: u64,
     /// GICv2m frame for MSIs, and the INTIDs it hands out.
     pub msi_frame: u64,
     pub msi_base: u32,
@@ -278,6 +312,19 @@ pub fn create_vm(config: &VmConfig) -> Result<Arc<dyn Vm>> {
             code: 0,
         })
     }
+}
+
+/// The GIC a VM on this host gets: a GICv3 wherever the hypervisor can
+/// give one, else (KVM on a GIC-400 host) a GICv2. Asked of the hypervisor
+/// once; x86_64 has no GIC and answers V3, which nothing reads.
+pub fn gic_version() -> GicVersion {
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+    {
+        static VERSION: std::sync::OnceLock<GicVersion> = std::sync::OnceLock::new();
+        *VERSION.get_or_init(kvm::probe_gic)
+    }
+    #[cfg(not(all(target_os = "linux", target_arch = "aarch64")))]
+    GicVersion::V3
 }
 
 /// The name of this host's backend, for `--capabilities`.
