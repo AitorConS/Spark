@@ -246,6 +246,19 @@ mod arch {
             if index == IA32_TSC && shifted {
                 continue;
             }
+            // A value the new vCPU already holds is not written. KVM can
+            // read an MSR the host processor lacks (it reports the vCPU's
+            // copy, 0) and then refuses any write of it, 0 included,
+            // because it tries the value on the host first: IA32_SPEC_CTRL
+            // under some nested hypervisors. The guest could not have
+            // changed such an MSR, so there is nothing to restore.
+            let mut current = one_msr(index, 0)?;
+            if fd
+                .get_msrs(&mut current)
+                .is_ok_and(|read| read == 1 && current.as_slice()[0].data == data)
+            {
+                continue;
+            }
             let written = fd
                 .set_msrs(&one_msr(index, data)?)
                 .map_err(err("KVM_SET_MSRS"))?;
