@@ -110,6 +110,9 @@ pub struct KvmVm {
     /// The in-kernel GIC lives as long as its device descriptor.
     #[cfg(target_arch = "aarch64")]
     _gic: kvm_ioctls::DeviceFd,
+    /// Which GIC `_gic` is: snapshots know only the GICv3's registers.
+    #[cfg(target_arch = "aarch64")]
+    gic_version: crate::GicVersion,
     /// Guest memory stays mapped for the life of the VM.
     _memory: GuestMemory,
     /// The saved VM state of a restore in progress, applied last.
@@ -172,6 +175,8 @@ impl KvmVm {
             vm,
             #[cfg(target_arch = "aarch64")]
             _gic: gic,
+            #[cfg(target_arch = "aarch64")]
+            gic_version: config.gic.version,
             _memory: config.memory.clone(),
             restoring: Mutex::new(None),
             #[cfg(target_arch = "x86_64")]
@@ -555,8 +560,12 @@ impl Drop for KvmVcpu {
 }
 
 #[cfg(target_arch = "aarch64")]
+pub(crate) use arm64::probe_gic;
+
+#[cfg(target_arch = "aarch64")]
 mod arm64 {
     use super::*;
+    use crate::GicVersion;
     use kvm_ioctls::DeviceFd;
 
     /// `KVM_REG_ARM64 | KVM_REG_SIZE_U64 | KVM_REG_ARM_CORE`: a field of
@@ -581,7 +590,32 @@ mod arm64 {
         u64::from_le_bytes(bytes)
     }
 
-    /// Initialises the vCPUs and creates the GICv3 they share.
+    /// Whether KVM can give this host's VMs a GICv3, asked of a scratch VM
+    /// with `KVM_CREATE_DEVICE_TEST`; a host that cannot (GIC-400) gets a
+    /// GICv2. When the question itself fails, the answer is GICv3, and the
+    /// VM's creation then says why.
+    pub fn probe_gic() -> GicVersion {
+        let Some(vm) = Kvm::new().ok().and_then(|kvm| kvm.create_vm().ok()) else {
+            return GicVersion::V3;
+        };
+        let test = |type_| {
+            let mut device = kvm_create_device {
+                type_,
+                fd: 0,
+                flags: KVM_CREATE_DEVICE_TEST,
+            };
+            vm.create_device(&mut device).is_ok()
+        };
+        if !test(kvm_device_type_KVM_DEV_TYPE_ARM_VGIC_V3)
+            && test(kvm_device_type_KVM_DEV_TYPE_ARM_VGIC_V2)
+        {
+            GicVersion::V2
+        } else {
+            GicVersion::V3
+        }
+    }
+
+    /// Initialises the vCPUs and creates the GIC they share.
     pub fn configure(vm: &VmFd, vcpus: &[VcpuFd], config: &VmConfig) -> Result<DeviceFd> {
         let mut target = kvm_vcpu_init::default();
         vm.get_preferred_target(&mut target)
@@ -596,14 +630,27 @@ mod arm64 {
             fd.vcpu_init(&init).map_err(err("KVM_ARM_VCPU_INIT"))?;
         }
 
+        let v2 = config.gic.version == GicVersion::V2;
+        if vcpus.len() > config.gic.version.max_cpus() as usize {
+            return Err(Error {
+                call: "a GICv2 addresses at most 8 vCPUs",
+                code: 0,
+            });
+        }
         let mut device = kvm_create_device {
-            type_: kvm_device_type_KVM_DEV_TYPE_ARM_VGIC_V3,
+            type_: if v2 {
+                kvm_device_type_KVM_DEV_TYPE_ARM_VGIC_V2
+            } else {
+                kvm_device_type_KVM_DEV_TYPE_ARM_VGIC_V3
+            },
             fd: 0,
             flags: 0,
         };
-        let gic = vm
-            .create_device(&mut device)
-            .map_err(err("KVM_CREATE_DEVICE (GICv3)"))?;
+        let gic = vm.create_device(&mut device).map_err(err(if v2 {
+            "KVM_CREATE_DEVICE (GICv2)"
+        } else {
+            "KVM_CREATE_DEVICE (GICv3)"
+        }))?;
         let attr = |call, group, attr, addr: u64| {
             gic.set_device_attr(&kvm_device_attr {
                 flags: 0,
@@ -613,20 +660,39 @@ mod arm64 {
             })
             .map_err(err(call))
         };
-        let (dist, redist) = (config.gic.distributor, config.gic.redistributor);
+        let (dist, redist, cpu) = (
+            config.gic.distributor,
+            config.gic.redistributor,
+            config.gic.cpu_interface,
+        );
         // The attributes are read through pointers to these values.
-        attr(
-            "KVM_SET_DEVICE_ATTR (GIC distributor)",
-            KVM_DEV_ARM_VGIC_GRP_ADDR,
-            u64::from(KVM_VGIC_V3_ADDR_TYPE_DIST),
-            &dist as *const u64 as u64,
-        )?;
-        attr(
-            "KVM_SET_DEVICE_ATTR (GIC redistributors)",
-            KVM_DEV_ARM_VGIC_GRP_ADDR,
-            u64::from(KVM_VGIC_V3_ADDR_TYPE_REDIST),
-            &redist as *const u64 as u64,
-        )?;
+        if v2 {
+            attr(
+                "KVM_SET_DEVICE_ATTR (GIC distributor)",
+                KVM_DEV_ARM_VGIC_GRP_ADDR,
+                u64::from(KVM_VGIC_V2_ADDR_TYPE_DIST),
+                &dist as *const u64 as u64,
+            )?;
+            attr(
+                "KVM_SET_DEVICE_ATTR (GIC CPU interface)",
+                KVM_DEV_ARM_VGIC_GRP_ADDR,
+                u64::from(KVM_VGIC_V2_ADDR_TYPE_CPU),
+                &cpu as *const u64 as u64,
+            )?;
+        } else {
+            attr(
+                "KVM_SET_DEVICE_ATTR (GIC distributor)",
+                KVM_DEV_ARM_VGIC_GRP_ADDR,
+                u64::from(KVM_VGIC_V3_ADDR_TYPE_DIST),
+                &dist as *const u64 as u64,
+            )?;
+            attr(
+                "KVM_SET_DEVICE_ATTR (GIC redistributors)",
+                KVM_DEV_ARM_VGIC_GRP_ADDR,
+                u64::from(KVM_VGIC_V3_ADDR_TYPE_REDIST),
+                &redist as *const u64 as u64,
+            )?;
+        }
         // Enough interrupts for every SPI the machine and the MSI frame
         // use; KVM wants a multiple of 32 and at least 64.
         let irqs: u32 = (config.gic.msi_base + config.gic.msi_count)

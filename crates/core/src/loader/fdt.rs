@@ -9,6 +9,8 @@ pub const DTB_MAX: usize = 2 << 20;
 pub const KERNEL_MIN: u64 = RAM_BASE + DTB_MAX as u64;
 
 pub const GIC_DIST: u64 = 0x0800_0000;
+/// GICv2 only: the memory-mapped CPU interface.
+pub const GIC_CPU: u64 = 0x0801_0000;
 pub const GIC_V2M: u64 = 0x0802_0000;
 pub const GIC_REDIST: u64 = 0x080a_0000;
 pub const GIC_REDIST_PER_CPU: u64 = 0x2_0000;
@@ -43,6 +45,9 @@ pub struct Machine<'a> {
     pub contract_version: u16,
     /// A file loaded into RAM for the kernel: physical start and end.
     pub initrd: Option<(u64, u64)>,
+    /// The interrupt controller is a GICv2 (KVM on a GIC-400 host), not a
+    /// GICv3.
+    pub gic_v2: bool,
 }
 
 fn cells(v: u64) -> [u32; 2] {
@@ -90,18 +95,25 @@ pub fn build(m: &Machine) -> Result<Vec<u8>, Error> {
     f.end_node(n)?;
 
     let n = f.begin_node(&format!("intc@{GIC_DIST:x}"))?;
-    f.property_string("compatible", "arm,gic-v3")?;
     f.property_u32("#interrupt-cells", 3)?;
     f.property_u32("#address-cells", 2)?;
     f.property_u32("#size-cells", 2)?;
     f.property_null("ranges")?;
     f.property_null("interrupt-controller")?;
-    let (d, r) = (cells(GIC_DIST), cells(GIC_REDIST));
-    let rsize = cells(u64::from(m.cpus) * GIC_REDIST_PER_CPU);
-    f.property_array_u32(
-        "reg",
-        &[d[0], d[1], 0, 0x1_0000, r[0], r[1], rsize[0], rsize[1]],
-    )?;
+    let d = cells(GIC_DIST);
+    if m.gic_v2 {
+        f.property_string("compatible", "arm,cortex-a15-gic")?;
+        let c = cells(GIC_CPU);
+        f.property_array_u32("reg", &[d[0], d[1], 0, 0x1000, c[0], c[1], 0, 0x2000])?;
+    } else {
+        f.property_string("compatible", "arm,gic-v3")?;
+        let r = cells(GIC_REDIST);
+        let rsize = cells(u64::from(m.cpus) * GIC_REDIST_PER_CPU);
+        f.property_array_u32(
+            "reg",
+            &[d[0], d[1], 0, 0x1_0000, r[0], r[1], rsize[0], rsize[1]],
+        )?;
+    }
     f.property_phandle(PHANDLE_GIC)?;
     let v = f.begin_node(&format!("v2m@{GIC_V2M:x}"))?;
     f.property_string("compatible", "arm,gic-v2m-frame")?;
@@ -117,8 +129,17 @@ pub fn build(m: &Machine) -> Result<Vec<u8>, Error> {
     let n = f.begin_node("timer")?;
     f.property_string("compatible", "arm,armv8-timer")?;
     f.property_null("always-on")?;
-    // Secure, non-secure, virtual and hypervisor timer PPIs, level low.
-    f.property_array_u32("interrupts", &[1, 13, 4, 1, 14, 4, 1, 11, 4, 1, 10, 4])?;
+    // Secure, non-secure, virtual and hypervisor timer PPIs, level low; a
+    // GICv2 also names the CPUs each PPI reaches (bits 8-15).
+    let flags = if m.gic_v2 {
+        4 | (((1u32 << m.cpus.min(8)) - 1) << 8)
+    } else {
+        4
+    };
+    f.property_array_u32(
+        "interrupts",
+        &[1, 13, flags, 1, 14, flags, 1, 11, flags, 1, 10, flags],
+    )?;
     f.end_node(n)?;
 
     let n = f.begin_node("clock")?;
@@ -270,6 +291,33 @@ mod tests {
         assert!(contains(&legacy, b"virtio_mmio@9030000"));
         assert!(contains(&legacy, b"interrupt-map"));
         assert!(contains(&legacy, b"console=ttyAMA0"));
+    }
+
+    #[test]
+    fn a_gicv2_has_a_cpu_interface_and_no_redistributors() {
+        let m = |gic_v2| Machine {
+            cpus: 4,
+            memory_bytes: 128 << 20,
+            gic_v2,
+            ..Default::default()
+        };
+        let v3 = build(&m(false)).unwrap();
+        assert!(contains(&v3, b"arm,gic-v3"));
+        assert!(!contains(&v3, b"arm,cortex-a15-gic"));
+        let v2 = build(&m(true)).unwrap();
+        assert!(contains(&v2, b"arm,cortex-a15-gic"));
+        assert!(!contains(&v2, b"arm,gic-v3"));
+        // Distributor (4 KiB), then the CPU interface (8 KiB).
+        assert!(contains(
+            &v2,
+            &[
+                0, 0, 0, 0, 0x08, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x10, 0, //
+                0, 0, 0, 0, 0x08, 0x01, 0, 0, 0, 0, 0, 0, 0, 0, 0x20, 0,
+            ]
+        ));
+        // The virtual timer's PPI reaches the four CPUs.
+        assert!(contains(&v2, &[0, 0, 0, 1, 0, 0, 0, 11, 0, 0, 0x0f, 4]));
+        assert!(contains(&v2, b"v2m@8020000"));
     }
 
     #[test]

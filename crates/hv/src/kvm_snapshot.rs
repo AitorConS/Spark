@@ -650,11 +650,25 @@ impl KvmVcpu {
 
 impl KvmVm {
     pub(super) fn save_snapshot(&self) -> Result<Vec<u8>> {
+        self.snapshot_gic()?;
         arch::save_vm(self)
     }
 
     pub(super) fn restore_snapshot(&self, state: &[u8]) -> Result<()> {
+        self.snapshot_gic()?;
         arch::restore_vm(self, state)
+    }
+
+    /// A snapshot holds the GICv3's registers; a GICv2 has none of them.
+    fn snapshot_gic(&self) -> Result<()> {
+        #[cfg(target_arch = "aarch64")]
+        if self.gic_version == crate::GicVersion::V2 {
+            return Err(Error {
+                call: "snapshots need a GICv3, and this host's VMs have a GICv2",
+                code: 0,
+            });
+        }
+        Ok(())
     }
 }
 
