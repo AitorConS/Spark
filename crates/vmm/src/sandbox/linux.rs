@@ -125,15 +125,7 @@ impl Ruleset {
     /// A ruleset that handles everything this kernel can, or `None` when
     /// the kernel has no Landlock.
     fn new(role: Role, starts_helper: bool) -> Result<Option<Self>, String> {
-        // SAFETY: the version query takes no attribute.
-        let abi = unsafe {
-            libc::syscall(
-                libc::SYS_landlock_create_ruleset,
-                std::ptr::null::<RulesetAttr>(),
-                0usize,
-                CREATE_RULESET_VERSION,
-            )
-        };
+        let abi = landlock_abi();
         if abi < 1 {
             return Ok(None);
         }
@@ -430,12 +422,31 @@ pub fn jailed() -> bool {
 
 /// Which layers this host gives a confined VMM.
 pub fn mechanism() -> &'static str {
-    static FOUND: OnceLock<bool> = OnceLock::new();
-    if *FOUND.get_or_init(|| is_root() || user_namespace_works()) {
-        "jail+seccomp+landlock"
-    } else {
-        "seccomp+landlock"
+    static FOUND: OnceLock<&'static str> = OnceLock::new();
+    FOUND.get_or_init(|| {
+        let jail = is_root() || user_namespace_works();
+        match (jail, landlock_abi() >= 1) {
+            (true, true) => "jail+seccomp+landlock",
+            (true, false) => "jail+seccomp",
+            (false, true) => "seccomp+landlock",
+            (false, false) => "seccomp",
+        }
+    })
+}
+
+/// The Landlock ABI this kernel has, or 0 when it has none (a kernel built
+/// without `CONFIG_SECURITY_LANDLOCK`, or with Landlock left out of `lsm=`).
+fn landlock_abi() -> i64 {
+    // SAFETY: the version query takes no attribute.
+    unsafe {
+        libc::syscall(
+            libc::SYS_landlock_create_ruleset,
+            std::ptr::null::<RulesetAttr>(),
+            0usize,
+            CREATE_RULESET_VERSION,
+        )
     }
+    .max(0)
 }
 
 // ---- cgroup ------------------------------------------------------------

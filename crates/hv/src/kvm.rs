@@ -599,12 +599,16 @@ mod arm64 {
             return GicVersion::V3;
         };
         let test = |type_| {
+            // With KVM_CREATE_DEVICE_TEST no device and no descriptor are
+            // made, but kvm-ioctls still wraps the `fd` field (0) in a
+            // DeviceFd that would close descriptor 0, the supervisor's
+            // channel, when dropped: the wrapper is forgotten instead.
             let mut device = kvm_create_device {
                 type_,
                 fd: 0,
                 flags: KVM_CREATE_DEVICE_TEST,
             };
-            vm.create_device(&mut device).is_ok()
+            vm.create_device(&mut device).map(std::mem::forget).is_ok()
         };
         if !test(kvm_device_type_KVM_DEV_TYPE_ARM_VGIC_V3)
             && test(kvm_device_type_KVM_DEV_TYPE_ARM_VGIC_V2)
