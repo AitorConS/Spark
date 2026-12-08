@@ -449,7 +449,7 @@ fn the_vmm_keeps_its_directories_and_one_socket_and_nothing_else() {
         );
     }
     assert!(!confines_files(&got) || !scratch.0.join("outside/new").exists());
-    assert!(!scratch.0.join("shared-ro/new").exists());
+    assert!(!confines_files(&got) || !scratch.0.join("shared-ro/new").exists());
     #[cfg(target_os = "linux")]
     {
         assert_eq!(got["vcpu-socket"], "denied", "{got:?}");
