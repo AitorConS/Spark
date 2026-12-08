@@ -164,7 +164,8 @@ and the supervisor as not. Hypervisor.framework keeps working after
 
 The model is Firecracker's in production (the jailer, then seccomp), done
 by Spark to itself: `/capabilities` reports `jail+seccomp+landlock`, or
-`seccomp+landlock` on a host where no jail can be made (see below).
+`seccomp+landlock` on a host where no jail can be made (see below), and
+`jail+seccomp` or `seccomp` on a kernel without Landlock.
 
 Run on both architectures, as root, as an ordinary user, and as root with
 an identity for the VM (`--sandbox-id`, or `security.run_as` in the

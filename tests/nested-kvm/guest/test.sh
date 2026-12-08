@@ -156,7 +156,7 @@ fi
 if [ -f jkernel ] && [ -f progs/hello-std ] && [ -w /proc/sys/user/max_user_namespaces ]; then
   echo "JT: == a host that forbids user namespaces"
   was=$($b cat /proc/sys/user/max_user_namespaces); echo 0 > /proc/sys/user/max_user_namespaces
-  case "$($b su jt -c 'cd /jt && ./spark --capabilities')" in *'"isolation":"seccomp+landlock"'*) ok "no namespaces: the capabilities say there is no jail";; *) bad "no namespaces: capabilities";; esac
+  case "$($b su jt -c 'cd /jt && ./spark --capabilities')" in *'"isolation":"seccomp+landlock"'*|*'"isolation":"seccomp"'*) ok "no namespaces: the capabilities say there is no jail";; *) bad "no namespaces: capabilities";; esac
   $b su jt -c 'cd /jt && ./spark run --sandbox --kernel jkernel --cpus 2 --memory 256 --initrd progs/hello-std' > /tmp/o.log 2>&1
   check "no namespaces: the VM runs, confined by Landlock and the filter" "$($b tail -1 /tmp/o.log | $b tr -d '\r')" "jk: exit 0"
   $b grep -q "sandbox: this host does not let" /tmp/o.log && ok "no namespaces: and says what it lacks" || bad "no namespaces: silent"
@@ -179,7 +179,9 @@ if [ -f jkernel ] && [ -f extra/ticker ]; then
  "security":{"version":1,"run_as":{"uid":$jid,"gid":$jgid}},"limits":{"version":1,"cpu_percent":150}}
 J
   sup --config-file /tmp/tk.json
-  if waitstate Running; then ok "ticker: Running"; else bad "ticker: start: $(api GET /) $($b tail -2 /tmp/sup.err)"; fi
+  # A small ARM64 board under the processor ceiling takes longer than
+  # 20 s to reach Running: give it a minute.
+  if waitstate Running || waitstate Running || waitstate Running; then ok "ticker: Running"; else bad "ticker: start: $(api GET /) $($b tail -2 /tmp/sup.err)"; fi
   relay=$($pg -P $sp | $b head -1); vmm=$($pg -P $relay | $b head -1)
   check "ticker: the VMM runs as the configured identity" "$($b grep Uid: /proc/$vmm/status | $b tr -s '\t' ' ')" "Uid: $jid $jid $jid $jid"
   check "ticker: the relay keeps two capabilities" "$($b grep CapEff: /proc/$relay/status | $b grep -o '[0-9a-f]*$')" 0000000000000022
@@ -188,6 +190,15 @@ J
   cg=$(for d in /sys/fs/cgroup/spark/spark-$relay-*; do echo $d; done | $b head -1)
   check "ticker: cpu.max is the configured ceiling" "$($b cat $cg/cpu.max 2>&1)" "150000 100000"
   k=1
+  # Snapshots hold a GICv3's registers; on a GICv2 host they are refused
+  # with that reason, and the ticker just runs to its end.
+  if ./spark --capabilities | $b grep -q '"gic":"v2"'; then
+    act Pause; waitstate Paused
+    api PUT /snapshot/create '{"snapshot_path":"/tmp/tsnap-v2"}' > /dev/null; $b sleep 0.3; waitstate Paused
+    if [ ! -f /tmp/tsnap-v2/manifest.json ] && api GET /operations | $b grep -q GICv2; then ok "ticker: a snapshot on a GICv2 is refused with the reason"; else bad "ticker: snapshot on a GICv2: $(api GET /operations | $b tail -c 200)"; fi
+    act Resume; waitstate Running
+    k=$((${SNAPSHOTS:-5} + 1))
+  fi
   while [ $k -le ${SNAPSHOTS:-5} ]; do
     $b sleep 0.6; dir=/tmp/tsnap$((k%2)); $b rm -rf $dir
     act Pause; waitstate Paused

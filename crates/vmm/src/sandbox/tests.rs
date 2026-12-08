@@ -374,6 +374,22 @@ fn probe_body(request: &str) {
     }
 }
 
+/// Whether anything keeps the probe from the host's files: the jail (an
+/// empty root) or Landlock. A host with neither (no user namespaces and a
+/// kernel without Landlock, as Raspberry Pi OS ships) has only the
+/// system-call filter and ordinary permissions, which Spark says.
+fn confines_files(got: &std::collections::BTreeMap<String, String>) -> bool {
+    got.get("mechanism")
+        .is_none_or(|m| m.contains("jail") || m.contains("landlock"))
+}
+
+/// A probe of the file system, which only the jail or Landlock answers.
+fn touches_files(name: &str) -> bool {
+    ["read-", "write-", "list-", "remove-", "see-"]
+        .iter()
+        .any(|prefix| name.starts_with(prefix))
+}
+
 #[test]
 fn the_vmm_keeps_its_directories_and_one_socket_and_nothing_else() {
     let scratch = Scratch::new("vmm");
@@ -423,13 +439,16 @@ fn the_vmm_keeps_its_directories_and_one_socket_and_nothing_else() {
         ("threads", "ok"),
     ];
     for (name, verdict) in expect {
+        if !confines_files(&got) && touches_files(name) {
+            continue;
+        }
         assert_eq!(
             got.get(name).map(String::as_str),
             Some(verdict),
             "{name}: {got:?}"
         );
     }
-    assert!(!scratch.0.join("outside/new").exists());
+    assert!(!confines_files(&got) || !scratch.0.join("outside/new").exists());
     assert!(!scratch.0.join("shared-ro/new").exists());
     #[cfg(target_os = "linux")]
     {
@@ -501,13 +520,16 @@ fn the_network_helper_keeps_the_network_and_no_files() {
         ("threads", "ok"),
     ];
     for (name, verdict) in expect {
+        if !confines_files(&got) && touches_files(name) {
+            continue;
+        }
         assert_eq!(
             got.get(name).map(String::as_str),
             Some(verdict),
             "{name}: {got:?}"
         );
     }
-    assert!(!scratch.0.join("outside/new").exists());
+    assert!(!confines_files(&got) || !scratch.0.join("outside/new").exists());
     // Jailed apart from the VMM: the host's network, an empty root.
     #[cfg(target_os = "linux")]
     if got["mechanism"].starts_with("jail") {
