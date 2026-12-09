@@ -234,6 +234,7 @@ jobs:
         env:
           JKERNEL: ${{ steps.kernel.outputs.kernel }}
           JPROGS: ${{ steps.kernel.outputs.programs }}
+          BURROW: ${{ steps.kernel.outputs.burrow }}
           JT_TESTS: "1"
           SNAPSHOTS: "10"
         run: |

@@ -222,6 +222,26 @@ J
   check "ticker: no cgroup is left behind" "$($b ls /sys/fs/cgroup/spark 2>/dev/null | $b grep -c '^spark-')" 0
   $b grep -vE "Spark API|^$" /tmp/sup.err | $b head -3
 fi
+if [ -f jkernel ] && [ -f extra/ticker ] && [ -x cycles ] && [ -x burrow ]; then
+  echo "JT: == new kernel, v1 with its control channel, a network and a volume: snapshot cycles"
+  # crates/vmm/tests/snapshot_cycles.rs, run by root for a VM that runs as
+  # jt, as a daemon runs one: each cycle checks the guest still serves
+  # without a reboot, its journal on the volume, and signals through the
+  # control channel; the last Shutdown must end the program with 7.
+  $b rm -rf /tmp/cycles
+  SPARK_BIN=/jt/spark SPARK_CYCLES_KERNEL=/jt/jkernel SPARK_CYCLES_PROGRAM=/jt/extra/ticker \
+    SPARK_CYCLES_BURROW=/jt/burrow SPARK_CYCLES=${SNAPSHOTS:-5} SPARK_CYCLES_DIR=/tmp/cycles \
+    SPARK_CYCLES_RUN_AS="$($b id -u jt):$($b id -g jt)" ./cycles --nocapture > /tmp/cy.log 2>&1
+  passed=$($b sed -n 's/^snapshot cycles: \([0-9]*\) passed$/\1/p' /tmp/cy.log)
+  if ! $b grep -q "test result: ok" /tmp/cy.log || [ -z "$passed" ]; then
+    bad "snapshot cycles"; $b grep -vE "^serve: ok|^$" /tmp/cy.log | $b tail -25; $b tail -15 /tmp/cycles/supervisor.log 2>/dev/null
+  elif ./spark --capabilities | $b grep -q '"gic":"v2"'; then
+    check "cycles: on a GICv2 none are taken, and Shutdown ends the program with 7" "$passed" 0
+  else
+    check "cycles: served, journal whole, signals through the control channel, Shutdown ends with 7" "$passed" "${SNAPSHOTS:-5}"
+  fi
+  check "cycles: no cgroup is left behind" "$($b ls /sys/fs/cgroup/spark 2>/dev/null | $b grep -c '^spark-')" 0
+fi
 if [ -x unit ]; then
   echo "JT: == the monitor's confinement tests, in this host"
   ./unit sandbox > /tmp/u.log 2>&1; $b grep -q "test result: ok" /tmp/u.log && ok "unit tests as root: $($b grep 'test result' /tmp/u.log)" || { bad "unit tests as root"; $b grep -E "panicked|left|right|FAILED|probe" /tmp/u.log | $b head -12; }

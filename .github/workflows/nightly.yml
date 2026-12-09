@@ -103,6 +103,7 @@ jobs:
       - name: Fifty snapshot cycles of a guest that checks its own state
         env:
           JKERNEL: ${{ steps.kernel.outputs.kernel }}
+          BURROW: ${{ steps.kernel.outputs.burrow }}
           JT_TESTS: "1"
           SNAPSHOTS: "50"
           TICKS: "900"
@@ -160,6 +161,7 @@ jobs:
       - if: steps.probe.outputs.kvm == 'yes'
         env:
           JKERNEL: ${{ steps.kernel.outputs.kernel }}
+          BURROW: ${{ steps.kernel.outputs.burrow }}
           JT_TESTS: "1"
           PROGRAMS: ${{ steps.kernel.outputs.programs }}
           SOURCE: ${{ steps.kernel.outputs.source }}
