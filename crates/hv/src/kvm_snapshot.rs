@@ -35,16 +35,10 @@ const VCPU_MAGIC: &[u8; 8] = b"SPKKVC01";
 const VM_MAGIC: &[u8; 8] = b"SPKKVM01";
 
 fn damaged(_: StateError) -> Error {
-    Error {
-        call: "saved KVM state (damaged)",
-        code: 0,
-    }
+    Error::message("the saved KVM state is damaged")
 }
 
-const DAMAGED: Error = Error {
-    call: "saved KVM state (damaged)",
-    code: 0,
-};
+const DAMAGED: Error = Error::message("the saved KVM state is damaged");
 
 /// The bytes of a kernel structure.
 ///
@@ -663,10 +657,9 @@ impl KvmVm {
     fn snapshot_gic(&self) -> Result<()> {
         #[cfg(target_arch = "aarch64")]
         if self.gic_version == crate::GicVersion::V2 {
-            return Err(Error {
-                call: "snapshots need a GICv3, and this host's VMs have a GICv2",
-                code: 0,
-            });
+            return Err(Error::message(
+                "snapshots need a GICv3, and this host's VMs have a GICv2",
+            ));
         }
         Ok(())
     }

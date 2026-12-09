@@ -182,10 +182,9 @@ impl HvfVcpu {
     pub(super) fn apply_debug(&mut self, config: &DebugConfig) -> Result<()> {
         let (breakpoints, watchpoints) = self.debug_slots();
         if config.breakpoints.len() > breakpoints || config.watchpoints.len() > watchpoints {
-            return Err(Error {
-                call: "debugger asked for more breakpoints than the CPU has",
-                code: 0,
-            });
+            return Err(Error::message(
+                "debugger asked for more breakpoints than the CPU has",
+            ));
         }
         let active = !config.is_idle();
         if !active && !self.debugging {

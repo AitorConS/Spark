@@ -56,10 +56,7 @@ const MAX_BLOB: usize = 64 << 10;
 /// emulated one iteration at a time, so a handful at most).
 const MAX_QUEUED: u32 = 64;
 
-const DAMAGED: Error = Error {
-    call: "saved WHP state (damaged)",
-    code: 0,
-};
+const DAMAGED: Error = Error::message("the saved WHP state is damaged");
 
 fn damaged(_: StateError) -> Error {
     DAMAGED
@@ -196,10 +193,7 @@ pub(super) fn api() -> Option<&'static Api> {
 }
 
 fn need_api() -> Result<&'static Api> {
-    api().ok_or(Error {
-        call: "snapshots (this Windows has no WHvSuspendPartitionTime, WHvGetVirtualProcessorXsaveState or WHvGetVirtualProcessorInterruptControllerState2)",
-        code: 0,
-    })
+    api().ok_or(Error::message("snapshots need WHvSuspendPartitionTime, WHvGetVirtualProcessorXsaveState and WHvGetVirtualProcessorInterruptControllerState2, which this Windows lacks"))
 }
 
 /// Stops the partition's clock: every vCPU's counter stands still until
@@ -371,10 +365,9 @@ fn put_exit(w: &mut Writer, exit: &Exit) -> Result<()> {
         }
         // Nothing else is ever queued.
         _ => {
-            return Err(Error {
-                call: "save_state (an exit of an unexpected kind is queued)",
-                code: 0,
-            });
+            return Err(Error::message(
+                "save_state: an exit of an unexpected kind is queued",
+            ));
         }
     }
     Ok(())

@@ -8,10 +8,7 @@ use kvm_bindings::*;
 use kvm_ioctls::VcpuFd;
 
 fn too_many() -> Error {
-    Error {
-        call: "debugger asked for more breakpoints than the CPU has",
-        code: 0,
-    }
+    Error::message("debugger asked for more breakpoints than the CPU has")
 }
 
 fn bad_block(len: usize) -> Error {
