@@ -85,7 +85,8 @@ relay does not check who owns the socket file or the process behind it.
 ## Snapshots
 
 `PUT /snapshot/create` and `/snapshot/load` work as on KVM x86_64
-(`snapshots: true` in `/capabilities`). The design is in
+(`snapshots: true` in `/capabilities`; the API is in
+[snapshots.md](snapshots.md)). The design is in
 `crates/hv/src/whp_snapshot.rs`; in short:
 
 | Saved per vCPU | How |
