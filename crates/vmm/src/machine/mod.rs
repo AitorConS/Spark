@@ -122,6 +122,9 @@ pub struct Restore {
     /// file itself never changes.
     pub ram: std::fs::File,
     pub state: MachineState,
+    /// Drives restored onto files of the host's, checked against the
+    /// snapshot once they are open and before the machine runs.
+    pub drives: Vec<crate::snapshot::DriveCheck>,
 }
 
 /// How long a capture waits for the vCPU threads, which are parked and
@@ -482,9 +485,9 @@ impl Machine {
             }
             crate::sandbox::prepare(profile)?;
         }
-        let (ram, saved) = match restore {
-            Some(Restore { ram, state }) => (Some(ram), Some(state)),
-            None => (None, None),
+        let (ram, saved, checks) = match restore {
+            Some(Restore { ram, state, drives }) => (Some(ram), Some(state), drives),
+            None => (None, None, Vec::new()),
         };
         if saved
             .as_ref()
@@ -574,6 +577,9 @@ impl Machine {
         for (i, disk) in spec.disks.iter().enumerate() {
             let file = FileDisk::open(&disk.path, disk.read_only)
                 .map_err(|e| format!("{}: {e}", disk.path.display()))?;
+            if let Some(check) = checks.iter().find(|c| c.place == i) {
+                check.check(file.file(), &disk.path)?;
+            }
             let mut backend: Arc<dyn spark_core::virtio::block::DiskBackend> = Arc::new(file);
             if let (0, Some(log)) = (i, &spec.disk_log) {
                 let out = std::fs::OpenOptions::new()

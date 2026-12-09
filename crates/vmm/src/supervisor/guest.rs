@@ -12,7 +12,6 @@ use crate::jsonconfig::Config;
 use crate::staging::Workspace;
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::path::Path;
 use std::process::{Child, ExitStatus};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, mpsc};
@@ -24,6 +23,9 @@ const LOG_TAIL: usize = 64 * 1024;
 const TERMINATE_GRACE: Duration = Duration::from_secs(2);
 /// How long a reaped child's last events may take to be read.
 const EVENTS_GRACE: Duration = Duration::from_secs(1);
+/// The slowest reading of a drive a restore checks that is still waited
+/// for, on top of the usual start.
+const CHECK_BYTES_PER_SECOND: u64 = 32 << 20;
 
 /// What the event thread learns that the reaper needs: the program's exit
 /// code, and whether the channel has been read to its end. Shared directly
@@ -123,6 +125,9 @@ pub struct Guest {
     /// Latest counters from the child, and when they arrived.
     pub native: Option<(BTreeMap<String, u64>, Instant)>,
     pub watchdog: Watchdog,
+    /// Time the child takes beyond the usual start to check drives a
+    /// restore puts on files of the host's: it reads them whole.
+    pub check_allowance: Duration,
     events: Arc<EventsEnd>,
 }
 
@@ -132,7 +137,7 @@ impl Guest {
     fn spawn(
         config: &Config,
         work: &Workspace,
-        restore: Option<&Path>,
+        restore: Option<&crate::snapshot::Load>,
         generation: u64,
         notices: mpsc::Sender<Notice>,
     ) -> Result<Self, String> {
@@ -143,8 +148,19 @@ impl Guest {
             .arg("--vmm-child")
             .arg("--config-file")
             .arg(&config_path);
-        if let Some(source) = restore {
-            command.arg("--restore").arg(source);
+        let mut checked_bytes = 0;
+        if let Some(load) = restore {
+            command.arg("--restore").arg(&load.source);
+            let drives = config.ordered_drives();
+            for &place in &load.checked {
+                command.arg("--check-drive").arg(place.to_string());
+                // Only an estimate of the reading to come: the child
+                // checks what it opens, not this.
+                checked_bytes += drives
+                    .get(place)
+                    .and_then(|d| std::fs::metadata(&d.path_on_host).ok())
+                    .map_or(0, |m| m.len());
+            }
         }
         let (mut child, group, channel, reader) = os::spawn(command, work.path())?;
 
@@ -175,6 +191,7 @@ impl Guest {
             failure: None,
             native: None,
             watchdog: Watchdog::new(config),
+            check_allowance: Duration::from_secs(checked_bytes / CHECK_BYTES_PER_SECOND),
             events,
         })
     }
@@ -652,7 +669,7 @@ pub struct StartTask {
 pub fn start(
     config: Config,
     work: Arc<Workspace>,
-    restore: Option<std::path::PathBuf>,
+    restore: Option<crate::snapshot::Load>,
     generation: u64,
     notices: mpsc::Sender<Notice>,
 ) -> Result<StartTask, String> {
@@ -668,7 +685,7 @@ pub fn start(
             // and the files of its configuration are kept: the VM may
             // outlive the snapshot and be captured again.
             let checked = match &restore {
-                Some(source) => crate::snapshot::verify(source, &cancel)
+                Some(load) => crate::snapshot::verify(&load.source, &cancel)
                     .and_then(|()| crate::snapshot::keep_static(&config, work.path())),
                 None => Ok(()),
             };
@@ -680,7 +697,7 @@ pub fn start(
                 Guest::spawn(
                     &staged,
                     &work,
-                    restore.as_deref(),
+                    restore.as_ref(),
                     generation,
                     notices.clone(),
                 )

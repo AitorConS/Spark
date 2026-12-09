@@ -51,10 +51,30 @@ pub struct Component {
 /// The files of a snapshot (or of the part of one a process wrote), by name.
 pub type Components = std::collections::BTreeMap<String, Component>;
 
+/// A drive a load restores onto a file of the host's (`drive_overrides` in
+/// `PUT /snapshot/load`) instead of a private copy of the snapshot's: what
+/// the guest writes after the restore stays in that file. The file must
+/// hold what the snapshot holds for the drive, byte for byte.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DriveOverride {
+    pub drive_id: String,
+    pub path_on_host: std::path::PathBuf,
+}
+
+/// A snapshot to restore, and the drives (by their place in it: `N` of
+/// `disk-N.bin`) that are restored onto files of the host's and must be
+/// checked against it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Load {
+    pub source: std::path::PathBuf,
+    pub checked: Vec<usize>,
+}
+
 pub use imp::*;
 
 mod imp {
-    use super::{AVAILABLE, Component, Components, FORMAT_VERSION};
+    use super::{AVAILABLE, Component, Components, DriveOverride, FORMAT_VERSION};
     use crate::jsonconfig::{Config, Limits, Network, Options, Security};
     use crate::machine::{Machine, MachineState, Restore, SavedCpu};
     use serde::{Deserialize, Serialize};
@@ -431,13 +451,19 @@ mod imp {
         files
     }
 
+    /// The drives of `config` (their indexes) in the order a snapshot
+    /// numbers them, and the VM sees them: the root first.
+    fn disk_order(config: &Config) -> Vec<usize> {
+        let mut order: Vec<usize> = (0..config.drives.len()).collect();
+        order.sort_by_key(|&i| !config.drives[i].is_root_device);
+        order
+    }
+
     /// Rewrites every path of `config` as the name of its file in a
     /// snapshot of it, relative to `base`.
     fn point_into(config: &mut Config, base: &Path) {
         config.boot_source.kernel_image_path = base.join("kernel");
-        let mut order: Vec<usize> = (0..config.drives.len()).collect();
-        order.sort_by_key(|&i| !config.drives[i].is_root_device);
-        for (ordinal, index) in order.into_iter().enumerate() {
+        for (ordinal, index) in disk_order(config).into_iter().enumerate() {
             config.drives[index].path_on_host = base.join(format!("disk-{ordinal}.bin"));
         }
         for (i, path) in config.firmware.values_mut().enumerate() {
@@ -751,6 +777,50 @@ mod imp {
         Ok(config)
     }
 
+    /// Points the drives `overrides` names at the files given, in the
+    /// configuration [`restored_config`] made: they are opened in place,
+    /// with no copy, and read-only where the configuration says so. Returns
+    /// their places in the snapshot, which the VMM checks the files against
+    /// ([`open`]) before the machine runs.
+    pub fn override_drives(
+        config: &mut Config,
+        overrides: &[DriveOverride],
+    ) -> Result<Vec<usize>, String> {
+        let order = disk_order(config);
+        let mut checked = Vec::new();
+        for (i, wanted) in overrides.iter().enumerate() {
+            if overrides[..i].iter().any(|o| o.drive_id == wanted.drive_id) {
+                return Err(format!(
+                    "drive_overrides names drive \"{}\" twice",
+                    wanted.drive_id
+                ));
+            }
+            if !wanted.path_on_host.is_absolute() {
+                return Err(format!(
+                    "drive_overrides: the path for drive \"{}\" must be absolute",
+                    wanted.drive_id
+                ));
+            }
+            let Some(index) = config
+                .drives
+                .iter()
+                .position(|d| d.drive_id == wanted.drive_id)
+            else {
+                return Err(format!(
+                    "drive_overrides: the snapshot has no drive \"{}\"",
+                    wanted.drive_id
+                ));
+            };
+            let drive = &mut config.drives[index];
+            drive.path_on_host = wanted.path_on_host.clone();
+            drive.copy_on_start = false;
+            checked.extend(order.iter().position(|&o| o == index));
+        }
+        checked.sort_unstable();
+        config.validate_shape()?;
+        Ok(checked)
+    }
+
     /// Checks every file of the snapshot in `source` against its manifest,
     /// and that the directory holds nothing else. Reads all of it: run it
     /// where taking seconds is acceptable.
@@ -786,8 +856,11 @@ mod imp {
     /// Opens the snapshot in `source` for the machine that will run it:
     /// its memory file and its decoded state. The state is checked against
     /// the manifest here, in the process that uses it; the memory was
-    /// checked by [`verify`] and is only mapped.
-    pub fn open(source: &Path) -> Result<Restore, String> {
+    /// checked by [`verify`] and is only mapped. The drives in `checked`
+    /// (their places in the snapshot) are restored onto files of the
+    /// host's: the machine checks each against the snapshot's
+    /// ([`DriveCheck`]) once it has it open.
+    pub fn open(source: &Path, checked: &[usize]) -> Result<Restore, String> {
         if !AVAILABLE {
             return Err(UNAVAILABLE.into());
         }
@@ -808,7 +881,49 @@ mod imp {
         if ram.metadata().map_err(|e| at(&path, e))?.len() != manifest.components["ram.bin"].size {
             return Err("snapshot integrity mismatch: ram.bin".into());
         }
-        Ok(Restore { ram, state })
+        let order = disk_order(&manifest.config);
+        let drives = checked
+            .iter()
+            .map(|&place| {
+                let index = *order
+                    .get(place)
+                    .ok_or_else(|| format!("the snapshot has no drive {place}"))?;
+                Ok(DriveCheck {
+                    place,
+                    drive_id: manifest.config.drives[index].drive_id.clone(),
+                    expected: manifest.components[&format!("disk-{place}.bin")].clone(),
+                })
+            })
+            .collect::<Result<_, String>>()?;
+        Ok(Restore { ram, state, drives })
+    }
+
+    /// A drive restored onto a file of the host's, which must hold what
+    /// the snapshot holds for it.
+    #[derive(Debug)]
+    pub struct DriveCheck {
+        /// Its place in the snapshot, which is its place in the VM.
+        pub place: usize,
+        drive_id: String,
+        expected: Component,
+    }
+
+    impl DriveCheck {
+        /// Checks the drive's file through `file`, the handle the machine
+        /// keeps for it (never the path again, which could lead elsewhere
+        /// by now).
+        pub fn check(&self, file: &File, path: &Path) -> Result<(), String> {
+            let changed = || format!("drive \"{}\" changed since the snapshot", self.drive_id);
+            let meta = file.metadata().map_err(|e| at(path, e))?;
+            // A size that differs says so at once; a device has none here.
+            if meta.is_file() && meta.len() != self.expected.size {
+                return Err(changed());
+            }
+            if hash_file(file, path, None)? != self.expected {
+                return Err(changed());
+            }
+            Ok(())
+        }
     }
 
     // ---- what differs between hosts ------------------------------------
@@ -1449,7 +1564,7 @@ mod imp {
             let mut other = current.clone();
             other["network-interfaces"][0]["guest_mac"] = "02:00:00:00:00:09".into();
             assert!(restored_config(&target, &other).is_err());
-            let opened = open(&target).unwrap();
+            let opened = open(&target, &[]).unwrap();
             assert_eq!(opened.state.cpus.len(), 2);
             // Windows renames no directory with a file open in it: a
             // snapshot is replaced once nothing reads it any more.
@@ -1546,11 +1661,11 @@ mod imp {
             let state = fs::read(&state_path).unwrap();
             fs::write(&state_path, &state[..state.len() - 1]).unwrap();
             assert_eq!(
-                open(&target).err().unwrap(),
+                open(&target, &[]).err().unwrap(),
                 "snapshot integrity mismatch: state.bin"
             );
             fs::write(&state_path, &state).unwrap();
-            assert!(open(&target).is_ok());
+            assert!(open(&target, &[]).is_ok());
 
             // Manifests of another format, model, host or build, and one
             // that lists other files than its configuration has.
@@ -1566,7 +1681,7 @@ mod imp {
                     .unwrap_err()
                     .contains("generation")
             );
-            assert!(verify(&target, &cancel).is_err() && open(&target).is_err());
+            assert!(verify(&target, &cancel).is_err() && open(&target, &[]).is_err());
             rewrite(&|m| m["compatibility"]["host"] = "00".into());
             assert!(
                 restored_config(&target, &current)
@@ -1591,6 +1706,129 @@ mod imp {
             assert!(restored_config(&target, &current).is_err());
             fs::write(&manifest_path, &manifest).unwrap();
             restored_config(&target, &current).unwrap();
+        }
+
+        fn overrides(list: &[(&str, &str)]) -> Vec<DriveOverride> {
+            list.iter()
+                .map(|(id, path)| DriveOverride {
+                    drive_id: id.to_string(),
+                    path_on_host: path.into(),
+                })
+                .collect()
+        }
+
+        #[test]
+        fn drive_overrides_point_drives_at_the_files_given() {
+            let restored = || -> Config {
+                let mut config: Config = serde_json::from_value(serde_json::json!({
+                    "boot-source": {"kernel_image_path": "/k"},
+                    "drives": [
+                        {"drive_id": "data", "path_on_host": "/d", "is_read_only": true},
+                        {"drive_id": "rootfs", "path_on_host": "/r", "is_root_device": true},
+                        {"drive_id": "logs", "path_on_host": "/l"}
+                    ],
+                    "security": {"version": 1}
+                }))
+                .unwrap();
+                point_into(&mut config, Path::new("/snap"));
+                for drive in &mut config.drives {
+                    drive.copy_on_start = true;
+                }
+                config
+            };
+            let (data, root) = if cfg!(windows) {
+                (r"C:\vol\data.img", r"C:\vol\root.img")
+            } else {
+                ("/vol/data.img", "/vol/root.img")
+            };
+
+            // The volume and the root, named in any order: each runs on its
+            // file, without a copy, and is checked at its place (data is
+            // disk-1.bin, the root disk-0.bin). The other stays a copy.
+            let mut config = restored();
+            let checked =
+                override_drives(&mut config, &overrides(&[("data", data), ("rootfs", root)]))
+                    .unwrap();
+            assert_eq!(checked, [0, 1]);
+            assert_eq!(config.drives[0].path_on_host, Path::new(data));
+            assert!(!config.drives[0].copy_on_start && config.drives[0].is_read_only);
+            assert_eq!(config.drives[1].path_on_host, Path::new(root));
+            assert!(!config.drives[1].copy_on_start);
+            assert_eq!(config.drives[2].path_on_host, Path::new("/snap/disk-2.bin"));
+            assert!(config.drives[2].copy_on_start);
+            // None: the restore is as before.
+            let mut config = restored();
+            assert!(override_drives(&mut config, &[]).unwrap().is_empty());
+            assert!(config.drives.iter().all(|d| d.copy_on_start));
+
+            // A drive the snapshot does not have, one named twice, and a
+            // relative path are refused.
+            let mut config = restored();
+            assert_eq!(
+                override_drives(&mut config, &overrides(&[("nope", data)])).unwrap_err(),
+                "drive_overrides: the snapshot has no drive \"nope\""
+            );
+            assert!(
+                override_drives(&mut config, &overrides(&[("data", data), ("data", root)]))
+                    .unwrap_err()
+                    .contains("twice")
+            );
+            assert!(
+                override_drives(&mut config, &overrides(&[("data", "vol.img")]))
+                    .unwrap_err()
+                    .contains("absolute")
+            );
+        }
+
+        #[test]
+        fn a_drive_restored_in_place_must_hold_the_snapshot_s_bytes() {
+            if !AVAILABLE {
+                return;
+            }
+            let work = crate::staging::Workspace::new().unwrap();
+            let dir = fs::canonicalize(work.path()).unwrap();
+            let target = dir.join("snap");
+            let (config, components) = captured(&dir, 1);
+            publish(&dir.join("capture"), &target, &config, components, &dir).unwrap();
+            let current = serde_json::json!({
+                "network-interfaces": [{"iface_id": "eth0", "guest_mac": "02:00:00:00:00:01",
+                    "backend": "unix-stream", "socket_path": sock("new")}],
+                "security": {"version": 1, "unix_stream": sock("new")}
+            });
+            // The root drive, restored onto a file of the host's.
+            let volume = dir.join("volume.img");
+            fs::copy(target.join("disk-0.bin"), &volume).unwrap();
+            let mut restored = restored_config(&target, &current).unwrap();
+            let volume_text = volume.to_str().unwrap();
+            let checked =
+                override_drives(&mut restored, &overrides(&[("rootfs", volume_text)])).unwrap();
+            assert_eq!(checked, [0]);
+            assert_eq!(restored.drives[0].path_on_host, volume);
+            assert!(!restored.drives[0].copy_on_start);
+
+            let opened = open(&target, &checked).unwrap();
+            assert_eq!(opened.drives.len(), 1);
+            let check = &opened.drives[0];
+            assert_eq!(check.place, 0);
+            let changed = "drive \"rootfs\" changed since the snapshot";
+            let file = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&volume)
+                .unwrap();
+            check.check(&file, &volume).unwrap();
+            // One byte changed, the size intact.
+            sys::write_all_at(&file, &[4], 100).unwrap();
+            assert_eq!(check.check(&file, &volume).unwrap_err(), changed);
+            sys::write_all_at(&file, &[3], 100).unwrap();
+            check.check(&file, &volume).unwrap();
+            // Grown by a byte.
+            sys::write_all_at(&file, &[3], 4096).unwrap();
+            assert_eq!(check.check(&file, &volume).unwrap_err(), changed);
+            drop(file);
+            drop(opened);
+            // A place the snapshot does not have.
+            assert!(open(&target, &[1]).is_err());
         }
 
         #[test]

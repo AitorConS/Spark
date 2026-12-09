@@ -176,6 +176,11 @@ impl FileDisk {
         })
     }
 
+    /// The open image.
+    pub fn file(&self) -> &File {
+        &self.file
+    }
+
     fn vectored(&self, bufs: &[HostSlice], offset: u64, write: bool) -> io::Result<usize> {
         // `HostSlice` and `iovec` describe the same thing; the kernel checks
         // the addresses, and they stay mapped while the request is in flight.
