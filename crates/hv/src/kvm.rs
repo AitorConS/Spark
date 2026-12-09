@@ -208,10 +208,9 @@ impl Vm for KvmVm {
     }
 
     fn restore_irqchip(&self) -> Result<()> {
-        let state = self.restoring.lock().unwrap().take().ok_or(Error {
-            call: "restore_irqchip (without prepare_restore)",
-            code: 0,
-        })?;
+        let state = self.restoring.lock().unwrap().take().ok_or(Error::message(
+            "restore_irqchip was called without prepare_restore",
+        ))?;
         self.restore_snapshot(&state)
     }
 
@@ -636,10 +635,7 @@ mod arm64 {
 
         let v2 = config.gic.version == GicVersion::V2;
         if vcpus.len() > config.gic.version.max_cpus() as usize {
-            return Err(Error {
-                call: "a GICv2 addresses at most 8 vCPUs",
-                code: 0,
-            });
+            return Err(Error::message("a GICv2 addresses at most 8 vCPUs"));
         }
         let mut device = kvm_create_device {
             type_: if v2 {
@@ -807,10 +803,7 @@ mod x86 {
                     ebx: APIC_BUS_KHZ,
                     ..Default::default()
                 })
-                .map_err(|_| Error {
-                    call: "CPUID table (full)",
-                    code: 0,
-                })?;
+                .map_err(|_| Error::message("the CPUID table is full"))?;
             fd.set_cpuid2(&cpuid).map_err(err("KVM_SET_CPUID2"))?;
 
             let entry = |index, data| kvm_msr_entry {
@@ -826,10 +819,7 @@ mod x86 {
                 // RAM is cacheable without any variable range.
                 entry(MSR_MTRR_DEF_TYPE, (1 << 11) | 6),
             ])
-            .map_err(|_| Error {
-                call: "MSR table",
-                code: 0,
-            })?;
+            .map_err(|_| Error::message("the MSR table is full"))?;
             let written = fd.set_msrs(&msrs).map_err(err("KVM_SET_MSRS"))?;
             if written != msrs.as_slice().len() {
                 return Err(Error {

@@ -23,15 +23,31 @@ pub mod whp;
 
 #[derive(Debug)]
 pub struct Error {
-    /// The hypervisor call that failed.
+    /// The hypervisor call that failed, or, when no call returned a status
+    /// (`code` 0), what went wrong.
     pub call: &'static str,
-    /// Its status code (`hv_return_t`, `errno` or `HRESULT`).
+    /// Its status code (`hv_return_t`, `errno` or `HRESULT`); 0 when the
+    /// failure is not a status any call returned, which success always is.
     pub code: i64,
+}
+
+impl Error {
+    /// A failure that is not a call's status: shown as `what` alone.
+    pub const fn message(what: &'static str) -> Self {
+        Self {
+            call: what,
+            code: 0,
+        }
+    }
 }
 
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{} failed with {:#x}", self.call, self.code)
+        if self.code == 0 {
+            f.write_str(self.call)
+        } else {
+            write!(f, "{} failed with {:#x}", self.call, self.code)
+        }
     }
 }
 impl std::error::Error for Error {}
@@ -169,10 +185,9 @@ impl DebugConfig {
 }
 
 fn no_debugger<T>() -> Result<T> {
-    Err(Error {
-        call: "debugger support (not provided by this hypervisor backend)",
-        code: 0,
-    })
+    Err(Error::message(
+        "this hypervisor backend has no debugger support",
+    ))
 }
 
 /// Interrupts a vCPU's `run` from another thread.
@@ -234,10 +249,7 @@ pub trait Vcpu {
     }
 }
 
-const NO_SNAPSHOTS: Error = Error {
-    call: "snapshots (not supported on this hypervisor)",
-    code: 0,
-};
+const NO_SNAPSHOTS: Error = Error::message("this hypervisor backend cannot take snapshots");
 
 /// A virtual machine. vCPUs are created from the thread that will run them.
 pub trait Vm: Send + Sync {
@@ -289,10 +301,7 @@ pub trait Vm: Send + Sync {
     /// calibrate against it. Called before any vCPU runs. Hypervisors
     /// without one fail the call.
     fn enable_legacy_timer(&self) -> Result<()> {
-        Err(Error {
-            call: "legacy PC timer (not provided by this hypervisor)",
-            code: 0,
-        })
+        Err(Error::message("this hypervisor has no legacy PC timer"))
     }
 }
 
@@ -307,10 +316,7 @@ pub fn create_vm(config: &VmConfig) -> Result<Arc<dyn Vm>> {
     #[allow(unreachable_code)]
     {
         let _ = config;
-        Err(Error {
-            call: "no hypervisor backend for this host",
-            code: 0,
-        })
+        Err(Error::message("no hypervisor backend for this host"))
     }
 }
 
@@ -337,5 +343,24 @@ pub fn backend_name() -> &'static str {
         "whp"
     } else {
         "none"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Error;
+
+    #[test]
+    fn an_error_without_a_status_is_its_message() {
+        let refused = Error::message("snapshots need a GICv3, and this host's VMs have a GICv2");
+        assert_eq!(
+            refused.to_string(),
+            "snapshots need a GICv3, and this host's VMs have a GICv2"
+        );
+        let failed = Error {
+            call: "KVM_RUN",
+            code: 4,
+        };
+        assert_eq!(failed.to_string(), "KVM_RUN failed with 0x4");
     }
 }

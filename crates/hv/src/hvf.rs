@@ -157,10 +157,9 @@ pub struct HvfVm {
 impl HvfVm {
     pub fn new(config: &VmConfig) -> Result<Self> {
         if VM_ALIVE.swap(true, Ordering::AcqRel) {
-            return Err(Error {
-                call: "hv_vm_create (a process holds one VM)",
-                code: 0,
-            });
+            return Err(Error::message(
+                "hv_vm_create: a process holds one VM, and this one has it",
+            ));
         }
         // SAFETY: a null configuration asks for the defaults.
         if let Err(e) = check("hv_vm_create", unsafe {

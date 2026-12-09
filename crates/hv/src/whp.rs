@@ -331,10 +331,9 @@ impl WhpVm {
             "WHvGetCapability(HypervisorPresent)",
         )?;
         if present == 0 {
-            return Err(Error {
-                call: "WHvGetCapability (the Windows Hypervisor Platform feature is not enabled)",
-                code: 0,
-            });
+            return Err(Error::message(
+                "the Windows Hypervisor Platform feature is not enabled",
+            ));
         }
         let tsc_hz: u64 = capability(
             WHvCapabilityCodeProcessorClockFrequency,

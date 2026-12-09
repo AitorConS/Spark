@@ -121,10 +121,7 @@ unsafe extern "C" {
 struct Simd([u8; 16]);
 
 fn invalid(what: &'static str) -> Error {
-    Error {
-        call: what,
-        code: 0,
-    }
+    Error::message(what)
 }
 
 fn truncated<T>(r: spark_core::state::Result<T>) -> Result<T> {
@@ -479,7 +476,7 @@ pub(super) fn save_vm(clock: &Clock) -> Result<Vec<u8>> {
     let gic = unsafe {
         let state = hv_gic_state_create();
         if state.is_null() {
-            return Err(invalid("hv_gic_state_create"));
+            return Err(invalid("hv_gic_state_create returned no state"));
         }
         let mut size = 0usize;
         let mut data = Vec::new();
