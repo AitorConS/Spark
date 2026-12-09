@@ -36,11 +36,17 @@ jobs:
         uses: ./.github/actions/kernel-fixtures
         with:
           arch: x86_64
+      - name: The ticker, the guest program of the snapshot cycles
+        run: |
+          rustup target add x86_64-unknown-linux-musl
+          cargo build --locked --release --target x86_64-unknown-linux-musl --manifest-path tests/nested-kvm/ticker/Cargo.toml
       - name: Collect
         env:
           KERNEL: ${{ steps.kernel.outputs.kernel }}
           PROGRAMS: ${{ steps.kernel.outputs.programs }}
-        run: mkdir -p fixtures && cp "$KERNEL" fixtures/jkernel && cp -R "$PROGRAMS" fixtures/programs
+        run: |
+          mkdir -p fixtures && cp "$KERNEL" fixtures/jkernel && cp -R "$PROGRAMS" fixtures/programs
+          cp tests/nested-kvm/ticker/target/x86_64-unknown-linux-musl/release/ticker fixtures/ticker
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: fixtures-x86_64
@@ -106,6 +112,31 @@ jobs:
             if ($last -eq 'jk: exit 0') { "ok: hello-std $sandbox" } else { "FAIL: hello-std $sandbox`: $last"; $out | Select-Object -Last 10; $failed++ }
           }
           if ($failed) { exit 1 }
+      - name: The kernel's image tool, for this host
+        id: rev
+        shell: bash
+        run: sed -n 's/^\(repository\|commit\)=/\1=/p' tests/kernel.rev >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ steps.rev.outputs.repository }}
+          ref: ${{ steps.rev.outputs.commit }}
+          path: jerboa-kernel
+          persist-credentials: false
+      - run: cargo build --locked --release -p burrow
+        working-directory: jerboa-kernel
+      - name: Snapshot cycles of a v1 guest with its control channel, a network and a volume
+        shell: pwsh
+        env:
+          SPARK_CYCLES_KERNEL: ${{ github.workspace }}\fixtures\jkernel
+          SPARK_CYCLES_PROGRAM: ${{ github.workspace }}\fixtures\ticker
+          SPARK_CYCLES_BURROW: ${{ github.workspace }}\jerboa-kernel\target\release\burrow.exe
+          SPARK_CYCLES: "10"
+        run: |
+          $out = cargo test --locked --release -p spark --test snapshot_cycles -- --nocapture 2>&1 | ForEach-Object { "$_" }
+          $status = $LASTEXITCODE
+          $out | Where-Object { $_ -notmatch '^serve: ok' }
+          if ($status -ne 0) { exit 1 }
+          if (-not ($out -contains 'snapshot cycles: 10 passed')) { throw 'the snapshot cycles did not run' }
 
   linux-arm64-kvm:
     name: Linux ARM64 KVM

@@ -32,15 +32,14 @@
 //!   `SPARK_BIN` (default the `spark` this test was built with; on macOS it
 //!   must be signed with entitlements.plist first).
 //!
-//! The supervisors and Spark get `HOME` and `TMPDIR` in the work directory.
-//! The last line it prints is `snapshot cycles: N passed`.
-#![cfg(unix)]
+//! The supervisors and Spark get `HOME` and the temporary directory in the
+//! work directory. The last line it prints is `snapshot cycles: N passed`.
+//! On Windows the API is the same, over an `AF_UNIX` socket.
 
 use serde_json::{Value, json};
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::net::TcpStream;
-use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -66,31 +65,100 @@ fn run(cmd: &mut Command) -> String {
     text
 }
 
+/// Sends `request` over the Unix socket at `path` and reads the answer to
+/// its end.
+#[cfg(unix)]
+fn exchange(path: &Path, request: &[u8]) -> std::io::Result<Vec<u8>> {
+    let mut s = std::os::unix::net::UnixStream::connect(path)?;
+    s.set_read_timeout(Some(Duration::from_secs(30)))?;
+    s.write_all(request)?;
+    let mut out = Vec::new();
+    s.read_to_end(&mut out)?;
+    Ok(out)
+}
+
+/// The same with Winsock, which has `AF_UNIX` and the standard library does
+/// not wrap.
+#[cfg(windows)]
+fn exchange(path: &Path, request: &[u8]) -> std::io::Result<Vec<u8>> {
+    use std::io::Error;
+    use windows_sys::Win32::Networking::WinSock::{
+        AF_UNIX, INVALID_SOCKET, SOCK_STREAM, SOCKADDR, SOCKADDR_UN, WSADATA, WSAGetLastError,
+        WSAStartup, closesocket, connect, recv, send, socket,
+    };
+    // SAFETY: reads this thread's last Winsock error.
+    let last = || Error::from_raw_os_error(unsafe { WSAGetLastError() });
+    // SAFETY: Winsock calls on a socket this function owns, with buffers
+    // of the lengths given; the socket is closed on every path.
+    unsafe {
+        let mut data: WSADATA = std::mem::zeroed();
+        if WSAStartup(0x0202, &mut data) != 0 {
+            return Err(last());
+        }
+        let mut address: SOCKADDR_UN = std::mem::zeroed();
+        address.sun_family = AF_UNIX;
+        let text = path.to_str().expect("a Unicode socket path");
+        assert!(text.len() < address.sun_path.len(), "socket path too long");
+        for (to, from) in address.sun_path.iter_mut().zip(text.bytes()) {
+            *to = from as _;
+        }
+        let fd = socket(i32::from(AF_UNIX), SOCK_STREAM, 0);
+        if fd == INVALID_SOCKET {
+            return Err(last());
+        }
+        let result = (|| {
+            let size = size_of::<SOCKADDR_UN>() as i32;
+            if connect(fd, (&raw const address).cast::<SOCKADDR>(), size) != 0 {
+                return Err(last());
+            }
+            let mut sent = 0;
+            while sent < request.len() {
+                let n = send(
+                    fd,
+                    request[sent..].as_ptr(),
+                    (request.len() - sent) as i32,
+                    0,
+                );
+                if n <= 0 {
+                    return Err(last());
+                }
+                sent += n as usize;
+            }
+            let mut out = Vec::new();
+            let mut buf = [0u8; 4096];
+            loop {
+                match recv(fd, buf.as_mut_ptr(), buf.len() as i32, 0) {
+                    0 => return Ok(out),
+                    n if n < 0 => return Err(last()),
+                    n => out.extend_from_slice(&buf[..n as usize]),
+                }
+            }
+        })();
+        closesocket(fd);
+        result
+    }
+}
+
 /// One request over the supervisor's socket: the status and the JSON body.
 fn api(socket: &Path, method: &str, path: &str, body: &Value) -> (u16, Value) {
-    // The socket's file is there a moment before the supervisor listens.
-    let start = Instant::now();
-    let mut s = loop {
-        match UnixStream::connect(socket) {
-            Ok(s) => break s,
-            Err(e) if start.elapsed() > Duration::from_secs(10) => panic!("{socket:?}: {e}"),
-            Err(_) => std::thread::sleep(Duration::from_millis(20)),
-        }
-    };
-    s.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
     let body = if body.is_null() {
         String::new()
     } else {
         body.to_string()
     };
-    write!(
-        s,
+    let request = format!(
         "{method} {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
         body.len()
-    )
-    .unwrap();
-    let mut out = String::new();
-    let _ = s.read_to_string(&mut out);
+    );
+    // The socket's file is there a moment before the supervisor listens.
+    let start = Instant::now();
+    let out = loop {
+        match exchange(socket, request.as_bytes()) {
+            Ok(out) => break String::from_utf8_lossy(&out).into_owned(),
+            Err(e) if start.elapsed() > Duration::from_secs(10) => panic!("{socket:?}: {e}"),
+            Err(_) => std::thread::sleep(Duration::from_millis(20)),
+        }
+    };
     let status = out
         .split_whitespace()
         .nth(1)
@@ -124,6 +192,8 @@ impl Supervisor {
         let child = cmd
             .env("HOME", t.work.join("home"))
             .env("TMPDIR", t.work.join("tmp"))
+            .env("TMP", t.work.join("tmp"))
+            .env("TEMP", t.work.join("tmp"))
             .stdin(Stdio::null())
             .stdout(log("console.log"))
             .stderr(log("supervisor.log"))
@@ -190,7 +260,16 @@ impl Supervisor {
 impl Drop for Supervisor {
     fn drop(&mut self) {
         // SAFETY: a process this test started and has not reaped.
-        unsafe { libc::kill(self.child.id() as i32, libc::SIGTERM) };
+        #[cfg(unix)]
+        unsafe {
+            libc::kill(self.child.id() as i32, libc::SIGTERM)
+        };
+        // Windows has no signal to send it: the API has `Quit`.
+        #[cfg(windows)]
+        let _ = exchange(
+            &self.socket,
+            b"PUT /actions HTTP/1.1\r\nHost: x\r\nConnection: close\r\nContent-Length: 22\r\n\r\n{\"action_type\":\"Quit\"}",
+        );
         let start = Instant::now();
         while let Ok(None) = self.child.try_wait() {
             if start.elapsed() > Duration::from_secs(20) {
@@ -301,7 +380,12 @@ fn a_served_v1_guest_survives_snapshot_cycles() {
     let t = Test {
         spark: env("SPARK_BIN").map_or_else(|| env!("CARGO_BIN_EXE_spark").into(), PathBuf::from),
         burrow: burrow.into(),
-        socket: PathBuf::from(format!("/tmp/spark-cycles-{}.sock", std::process::id())),
+        socket: if cfg!(windows) {
+            std::env::temp_dir()
+        } else {
+            PathBuf::from("/tmp")
+        }
+        .join(format!("spark-cycles-{}.sock", std::process::id())),
         port: env("SPARK_CYCLES_PORT").map_or(18091, |p| p.parse().unwrap()),
         run_as: env("SPARK_CYCLES_RUN_AS").map(|v| {
             let (u, g) = v.split_once(':').expect("SPARK_CYCLES_RUN_AS is uid:gid");
@@ -330,7 +414,10 @@ fn a_served_v1_guest_survives_snapshot_cycles() {
     fs::write(work.join("env"), "GREETING=cycles\n").unwrap();
     if let Some((uid, gid)) = t.run_as {
         for f in [&app, &volume] {
+            #[cfg(unix)]
             std::os::unix::fs::chown(f, Some(uid), Some(gid)).unwrap();
+            #[cfg(not(unix))]
+            let _ = (f, uid, gid);
         }
     }
     let (net, security) = t.host_settings();
