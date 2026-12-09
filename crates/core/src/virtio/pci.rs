@@ -937,6 +937,20 @@ pub mod testing {
                 })
                 .collect()
         }
+
+        /// The MSIs delivered, drained, once there are `count` of them (or
+        /// five seconds have passed). A device that works on its own
+        /// thread moves its used ring before it interrupts: a test that
+        /// saw the ring move waits here for the interrupt.
+        pub fn wait_msis(&self, count: usize) -> Vec<u32> {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while self.chip.msis.lock().unwrap().len() < count
+                && std::time::Instant::now() < deadline
+            {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            self.take_msis()
+        }
     }
 }
 
