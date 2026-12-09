@@ -300,16 +300,28 @@ fn scenario<S: Read + Write + Send + 'static>(
         // The switch stops reading and the monitor goes on sending, more
         // than any socket buffer holds: the relay's write blocks, and the
         // relay keeps taking the monitor's frames only once it fails.
-        let flood = std::thread::spawn(move || {
-            for _ in 0..2000 {
-                if write_frame(&mut to_relay, &[0x33; 1514]).is_err() {
-                    break;
+        // The flood stops once that switch is gone: what it left queued
+        // must not stall the next switch, which reads nothing until its
+        // own frame is through. Where the relay is slower to see the end
+        // (Windows reads in slices), the rest would otherwise fill the
+        // second connection, which the relay then drops as stalled.
+        let stop = Arc::new(AtomicBool::new(false));
+        let flood = std::thread::spawn({
+            let stop = stop.clone();
+            move || {
+                for _ in 0..2000 {
+                    if stop.load(Ordering::SeqCst)
+                        || write_frame(&mut to_relay, &[0x33; 1514]).is_err()
+                    {
+                        break;
+                    }
                 }
+                to_relay
             }
-            to_relay
         });
         std::thread::sleep(Duration::from_millis(300));
         drop(first);
+        stop.store(true, Ordering::SeqCst);
         let mut to_relay = flood.join().unwrap();
         at.store(4, Ordering::SeqCst);
         let mut second = accept();
@@ -318,7 +330,15 @@ fn scenario<S: Read + Write + Send + 'static>(
         assert_eq!(read_frame(&mut from_relay).unwrap(), Some(vec![0x22; 60]));
         at.store(6, Ordering::SeqCst);
         write_frame(&mut to_relay, &[0x44; 100]).unwrap();
-        assert_eq!(read_frame(&mut second).unwrap(), Some(vec![0x44; 100]));
+        // Ahead of it may come what the flood left queued while the relay
+        // was connecting again.
+        let next = loop {
+            match read_frame(&mut second).unwrap() {
+                Some(frame) if frame == [0x33; 1514] => continue,
+                other => break other,
+            }
+        };
+        assert_eq!(next, Some(vec![0x44; 100]));
         at.store(7, Ordering::SeqCst);
         drop(to_relay);
         assert_eq!(relay.join().unwrap().kind(), io::ErrorKind::UnexpectedEof);
