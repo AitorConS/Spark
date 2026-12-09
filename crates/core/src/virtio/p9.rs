@@ -482,7 +482,7 @@ mod tests {
                 7u32.to_le_bytes()
             );
             assert_eq!(r.fs.read(&["etc", "motd"]), b"WELCOME to the share");
-            assert!(!r.h.take_msis().is_empty());
+            assert!(!r.h.wait_msis(1).is_empty());
         }
     }
 

@@ -1133,8 +1133,12 @@ mod tests {
         let pattern: Vec<u8> = (0..512u32).map(|i| (i * 3) as u8).collect();
         r.h.mem.write(DATA, &pattern).unwrap();
         assert_eq!(r.request(T_OUT, 5, Some((DATA, 512))), (S_OK, 1));
-        r.h.take_msis();
+        // The used ring moves before the interrupt is sent, so the MSI may
+        // still be on its way when the request is seen done. A save waits
+        // for every request to be published, interrupt included: after it,
+        // that MSI is there, and it is the only one.
         let saved = r.h.save();
+        assert_eq!(r.h.take_msis(), vec![MSI_BASE + 1]);
         r.block.sync().unwrap();
 
         // At rest the drive takes nothing from the ring.
@@ -1163,7 +1167,8 @@ mod tests {
         let mut back = vec![0u8; 512];
         r.h.mem.read(DATA + 0x1000, &mut back).unwrap();
         assert_eq!(back, pattern);
-        assert_eq!(h2.take_msis(), vec![MSI_BASE + 1]);
+        // The restored drive's interrupt follows its used ring.
+        assert_eq!(h2.wait_msis(1), vec![MSI_BASE + 1]);
         assert!(
             r.h.take_msis().is_empty(),
             "the saved device stayed at rest"
@@ -1291,7 +1296,7 @@ mod tests {
         let mut back = vec![0u8; 1024];
         r.h.mem.read(DATA + 0x2000, &mut back).unwrap();
         assert_eq!(back, pattern);
-        assert_eq!(r.h.take_msis(), [MSI_BASE + 1, MSI_BASE + 1]);
+        assert_eq!(r.h.wait_msis(2), [MSI_BASE + 1, MSI_BASE + 1]);
         let stats = r.block.stats();
         assert_eq!(stats.write_bytes.load(Ordering::Relaxed), 1024);
         assert_eq!(stats.read_bytes.load(Ordering::Relaxed), 1024);
@@ -1637,7 +1642,7 @@ mod tests {
             r.wait_used();
         }
         // The first completion always interrupts; then only the third.
-        assert_eq!(r.h.take_msis(), [MSI_BASE + 1, MSI_BASE + 1]);
+        assert_eq!(r.h.wait_msis(2), [MSI_BASE + 1, MSI_BASE + 1]);
         // An idle device asks to be notified about the next buffer.
         let deadline = Instant::now() + Duration::from_secs(5);
         while r.d.avail_event() != 3 {

@@ -1084,7 +1084,7 @@ mod tests {
         assert_eq!(r.net.stats().tx_packets.load(Ordering::SeqCst), 1);
         assert_eq!(r.net.stats().tx_bytes.load(Ordering::SeqCst), 60);
         assert_eq!(
-            r.h.take_msis(),
+            r.h.wait_msis(1),
             vec![crate::virtio::pci::testing::MSI_BASE + 2]
         );
     }
