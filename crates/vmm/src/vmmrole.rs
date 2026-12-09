@@ -377,7 +377,7 @@ fn supervisor_channel() -> Result<
 /// (`supervisor::protocol`); `restore` starts from a snapshot instead of
 /// booting.
 #[cfg(any(unix, windows))]
-pub fn child(config: Config, restore: Option<&std::path::Path>) -> u8 {
+pub fn child(config: Config, restore: Option<&std::path::Path>, checked_drives: &[usize]) -> u8 {
     use crate::supervisor::protocol::{self, Command, Event};
     use std::io::{BufRead, BufReader};
     use std::sync::{Arc, Mutex, mpsc};
@@ -400,7 +400,9 @@ pub fn child(config: Config, restore: Option<&std::path::Path>) -> u8 {
     };
     let started = match restore {
         // The snapshot is opened before the machine confines the process.
-        Some(source) => crate::snapshot::open(source).and_then(|r| boot(&config, Some(r))),
+        Some(source) => {
+            crate::snapshot::open(source, checked_drives).and_then(|r| boot(&config, Some(r)))
+        }
         None => boot(&config, None),
     };
     let machine = match started {

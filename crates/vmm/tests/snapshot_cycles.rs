@@ -17,6 +17,14 @@
 //!   the program exactly once. (Two of one kind may arrive together, and
 //!   two pending signals of one kind are one, so each has its own.)
 //!
+//! Then the volume is restored in place, as a daemon restores a named
+//! volume (`drive_overrides` in `PUT /snapshot/load`): a last snapshot is
+//! loaded with the volume's own file as its data drive. A load that names
+//! a drive the snapshot does not have is refused (400); one whose file
+//! changed since the snapshot fails, and says which drive; one whose file
+//! holds what the snapshot holds runs on it, and what the guest writes
+//! after the restore is in that file once the VM has ended.
+//!
 //! At the end a `Shutdown` through the API must reach the program as
 //! SIGTERM, and the VM end with its status, 7.
 //!
@@ -509,11 +517,90 @@ fn a_served_v1_guest_survives_snapshot_cycles() {
         eprintln!("snapshot cycles: {k} restored: serving, {n} records, {k} signals of each kind");
     }
 
+    let restored_in_place = snapshots;
+    if restored_in_place {
+        assert_eq!(
+            caps["snapshot_drive_overrides"], true,
+            "drive overrides are not announced: {caps}"
+        );
+        let dir = work.join("snapv");
+        sup.action("Pause");
+        sup.wait("Paused", Duration::from_secs(10));
+        sup.put("/snapshot/create", json!({ "snapshot_path": dir }));
+        sup.wait("Paused", Duration::from_secs(60));
+        sup.action("ForceStop");
+        sup.wait("Exited", Duration::from_secs(10));
+        sup.end();
+        // The volume's own file holds what the snapshot holds, as when the
+        // VM ran on it. (Here it ran on the copies of the earlier loads.)
+        fs::copy(dir.join("disk-1.bin"), &volume).unwrap();
+
+        sup = Supervisor::start(&t, None);
+        let (net, security) = t.host_settings();
+        sup.put("/network-interfaces", net);
+        sup.put("/security", security);
+        let load = |drive: &str| {
+            json!({
+                "snapshot_path": dir,
+                "drive_overrides": [{"drive_id": drive, "path_on_host": volume}],
+            })
+        };
+        let (status, answer) = sup.call("PUT", "/snapshot/load", load("nope"));
+        assert_eq!(status, 400, "a drive the snapshot does not have: {answer}");
+
+        // Changed since the snapshot, its size intact: the load fails,
+        // before the guest runs, and says which drive.
+        let mut image = fs::read(&volume).unwrap();
+        let last = image.len() - 1;
+        image[last] ^= 0xff;
+        fs::write(&volume, &image).unwrap();
+        sup.put("/snapshot/load", load("data"));
+        let failed = sup.wait("Failed", Duration::from_secs(60));
+        let changed = "drive \"data\" changed since the snapshot";
+        assert_eq!(
+            failed["last_error"]["fault_message"], changed,
+            "the load of a changed volume: {failed}"
+        );
+        let ops = sup.call("GET", "/operations", Value::Null).1;
+        let op = ops
+            .as_array()
+            .and_then(|ops| ops.last())
+            .cloned()
+            .unwrap_or_default();
+        assert!(
+            op["action"] == "SnapshotLoad"
+                && op["status"] == "failed"
+                && op["result"]["fault_message"] == changed,
+            "the failed load in the operations: {ops}"
+        );
+        image[last] ^= 0xff;
+        fs::write(&volume, &image).unwrap();
+
+        // Unchanged: the guest runs on the volume's file.
+        sup.put("/snapshot/load", load("data"));
+        sup.wait("Paused", Duration::from_secs(60));
+        sup.action("Resume");
+        sup.wait("Running", Duration::from_secs(10));
+        for _ in 0..3 {
+            n += 1;
+            let answer = t.request(n, Duration::from_secs(30));
+            assert!(
+                answer.starts_with(&format!("ok {n} ")),
+                "restored in place: request {n}: {answer}"
+            );
+        }
+        eprintln!("snapshot cycles: the volume restored in place: {n} records");
+    }
+
     // An orderly stop through the API: SIGTERM to the program, its status.
     sup.action("Shutdown");
     let end = sup.wait("Exited", Duration::from_secs(30));
     assert_eq!(end["exit_code"], 7, "the program's status: {end}");
     sup.end();
+    if restored_in_place {
+        // What the guest wrote after the restore is in the volume's file.
+        t.check_volume(&volume, n);
+    }
     let log = fs::read_to_string(work.join("supervisor.log")).unwrap_or_default();
     // A device the guest broke, or a channel it stopped reading.
     for bad in ["needs reset", "control channel"] {

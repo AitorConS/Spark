@@ -196,6 +196,7 @@ fn daemon_role(args: &[String]) -> Result<u8, String> {
     let mut config = None;
     let mut socket = None;
     let mut restore = None;
+    let mut checked_drives = Vec::new();
     let (mut check, mut migrate, mut no_api, mut child) = (false, false, false, false);
     let mut args = args.iter();
     while let Some(arg) = args.next() {
@@ -229,6 +230,14 @@ fn daemon_role(args: &[String]) -> Result<u8, String> {
             "--api-sock" => socket = Some(value("api-sock")?),
             "--config-file" => config = Some(value("config-file")?),
             "--restore" => restore = Some(value("restore")?),
+            // A drive the restore puts on a file of the host's, which the
+            // VMM checks against the snapshot.
+            "--check-drive" => checked_drives.push(
+                value("check-drive")?
+                    .to_str()
+                    .and_then(|n| n.parse::<usize>().ok())
+                    .ok_or("--check-drive takes a drive's place in the snapshot")?,
+            ),
             other => return Err(format!("unsupported option: {other}")),
         }
     }
@@ -236,10 +245,15 @@ fn daemon_role(args: &[String]) -> Result<u8, String> {
         return Err("--no-api conflicts with --api-sock".into());
     }
     if child && (no_api || check || migrate || socket.is_some()) {
-        return Err("the internal child takes only --config-file and --restore".into());
+        return Err(
+            "the internal child takes only --config-file, --restore and --check-drive".into(),
+        );
     }
     if restore.is_some() && !child {
         return Err("unsupported option: --restore".into());
+    }
+    if !checked_drives.is_empty() && restore.is_none() {
+        return Err("--check-drive needs --restore".into());
     }
     #[cfg(windows)]
     let config_path = config.clone();
@@ -277,14 +291,18 @@ fn daemon_role(args: &[String]) -> Result<u8, String> {
         return sandbox::run_confined(profile, helper_config(&spec), &files, None);
     }
     if child {
-        return vmm_child(config, restore.as_deref());
+        return vmm_child(config, restore.as_deref(), &checked_drives);
     }
     Ok(vmmrole::headless(config))
 }
 
-fn vmm_child(config: Config, restore: Option<&std::path::Path>) -> Result<u8, String> {
+fn vmm_child(
+    config: Config,
+    restore: Option<&std::path::Path>,
+    checked_drives: &[usize],
+) -> Result<u8, String> {
     // Standard input is the supervisor's channel; nothing else it may have
     // left open belongs here.
     sandbox::close_inherited()?;
-    Ok(vmmrole::child(config, restore))
+    Ok(vmmrole::child(config, restore, checked_drives))
 }

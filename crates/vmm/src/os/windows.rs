@@ -275,6 +275,11 @@ impl FileDisk {
         Ok(disk)
     }
 
+    /// The open image.
+    pub fn file(&self) -> &File {
+        &self.file
+    }
+
     fn handle(&self) -> HANDLE {
         self.file.as_raw_handle() as HANDLE
     }

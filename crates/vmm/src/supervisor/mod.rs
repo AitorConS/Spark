@@ -337,7 +337,7 @@ mod imp {
         }
 
         /// Starts the VM, or restores it from the snapshot in `restore`.
-        fn begin_start(&mut self, restore: Option<PathBuf>) -> Result<(), String> {
+        fn begin_start(&mut self, restore: Option<snapshot::Load>) -> Result<(), String> {
             let config = self.typed_config()?;
             self.generation += 1;
             let task = guest::start(
@@ -512,10 +512,11 @@ mod imp {
                 guest.kill_group();
             }
             if guest.ready.is_none()
-                && guest.spawned.elapsed() >= START_TIMEOUT
+                && guest.spawned.elapsed() >= START_TIMEOUT + guest.check_allowance
                 && guest.failure.is_none()
             {
-                guest.failure = Some("the VMM did not report ready within 30 s".into());
+                let within = (START_TIMEOUT + guest.check_allowance).as_secs();
+                guest.failure = Some(format!("the VMM did not report ready within {within} s"));
                 guest.kill_group();
             }
             if let Some((deadline, force)) = self.shutdown_deadline
@@ -623,12 +624,18 @@ mod imp {
             #[serde(deny_unknown_fields)]
             struct Body {
                 snapshot_path: PathBuf,
+                /// Load only: drives restored onto files of the host's.
+                #[serde(default)]
+                drive_overrides: Vec<snapshot::DriveOverride>,
             }
             let body: Body = serde_json::from_slice(&request.body).map_err(|e| e.to_string())?;
             if !body.snapshot_path.is_absolute() {
                 return Err("snapshot_path must be absolute".into());
             }
             let create = request.path == "/snapshot/create";
+            if create && !body.drive_overrides.is_empty() {
+                return Err("drive_overrides applies to a load".into());
+            }
             if self.pending.is_some()
                 || (create && self.state != State::Paused)
                 || (!create && self.guest.is_some())
@@ -661,12 +668,19 @@ mod imp {
             } else {
                 // The machine is the snapshot's; what binds it to this host
                 // is what the API was given before the load.
-                let config = match snapshot::restored_config(&body.snapshot_path, &self.config) {
+                let restored = snapshot::restored_config(&body.snapshot_path, &self.config);
+                let mut config = match restored {
                     Ok(config) => config,
                     Err(message) => return Ok(conflict("SNAPSHOT_FAILED", &message)),
                 };
+                // A drive named here runs on the file given, which the VMM
+                // checks against the snapshot before the machine runs.
+                let checked = snapshot::override_drives(&mut config, &body.drive_overrides)?;
                 self.config = serde_json::to_value(&config).map_err(|e| e.to_string())?;
-                self.begin_start(Some(body.snapshot_path))?;
+                self.begin_start(Some(snapshot::Load {
+                    source: body.snapshot_path,
+                    checked,
+                }))?;
             }
             Ok(self.accepted())
         }
@@ -882,6 +896,8 @@ mod imp {
                 "snapshots": snapshot::AVAILABLE,
                 "snapshot_format_version": snapshot::FORMAT_VERSION,
                 "snapshot_restore_state": "Paused",
+                // `drive_overrides` in `PUT /snapshot/load`.
+                "snapshot_drive_overrides": snapshot::AVAILABLE,
                 "pause": true,
                 "guest_shutdown": true,
                 "shutdown_transport": if self.config["profile"] == "v1" {
