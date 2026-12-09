@@ -265,7 +265,7 @@ dependencies = [
 
 [[package]]
 name = "spark-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "vm-fdt",
 ]
@@ -281,7 +281,7 @@ dependencies = [
 
 [[package]]
 name = "spark-usernet"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "libc",
  "mio",
