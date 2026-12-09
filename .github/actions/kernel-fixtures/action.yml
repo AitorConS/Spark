@@ -1,7 +1,8 @@
 name: Jerboa kernel fixtures
 description: >
   Checks out the Jerboa kernel at the commit tests/kernel.rev pins, and
-  builds the kernel and its test programs for one architecture.
+  builds the kernel and its test programs for one architecture, and its
+  image tool (burrow) for the runner.
 inputs:
   arch:
     description: x86_64 or aarch64
@@ -16,6 +17,9 @@ outputs:
   programs:
     description: A directory of the test programs, static Linux executables
     value: ${{ steps.build.outputs.programs }}
+  burrow:
+    description: The kernel's image tool, built for the runner
+    value: ${{ steps.build.outputs.burrow }}
 runs:
   using: composite
   steps:
@@ -62,9 +66,13 @@ runs:
             if head -c 4 "$f" | grep -q $'\x7fELF'; then cp "$f" "$programs/"; fi
           done
         test -f "$programs/hello-std"
+        # Images and volumes for the guests, made on the runner.
+        cargo build --locked --release -p burrow
+        burrow=$PWD/target/release/burrow; test -x "$burrow"
         echo "built $(ls "$programs" | wc -l) programs: $(ls "$programs" | tr '\n' ' ')"
         {
           echo "source=$PWD"
           echo "kernel=$kernel"
           echo "programs=$programs"
+          echo "burrow=$burrow"
         } >> "$GITHUB_OUTPUT"

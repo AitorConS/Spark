@@ -19,7 +19,9 @@
 # Fixtures come from the environment, as for run.sh: JKERNEL, JPROGS,
 # JT_EXTRA (a directory; the ticker is built into it when missing), JT_TESTS,
 # PROG_TIMEOUT, SNAPSHOTS, TICKS, SPARK_FEATURES. CKERNEL and CDISK add the C
-# kernel's sections.
+# kernel's sections. BURROW (the kernel's image tool, for this host) adds the
+# snapshot cycles of crates/vmm/tests/snapshot_cycles.rs, which make the
+# guest's image and volume with it.
 #
 # Unlike run.sh, a missing fixture is a failure, not a skipped section:
 # JKERNEL and JPROGS (with hello-std in it) are required unless
@@ -52,6 +54,13 @@ if [ -n "${JT_TESTS:-}" ]; then
     sed -n 's/.*Executable unittests src\/main.rs (\(.*\))/\1/p')
   [ -n "$unit" ] || { echo "no unit test binary" >&2; exit 1; }
 fi
+cycles=
+if [ -n "${BURROW:-}" ] && [ -n "${JKERNEL:-}" ]; then
+  [ -x "$BURROW" ] || { echo "BURROW is not an executable" >&2; exit 1; }
+  cycles=$(cd "$root" && CARGO_TERM_COLOR=never cargo test --locked --release -p spark --target $triple ${SPARK_FEATURES:+--features $SPARK_FEATURES} --test snapshot_cycles --no-run 2>&1 |
+    sed -n 's/.*Executable tests\/snapshot_cycles.rs (\(.*\))/\1/p')
+  [ -n "$cycles" ] || { echo "no snapshot_cycles test binary" >&2; exit 1; }
+fi
 (cd "$here/uapi" && cargo build --locked --release --target $triple --target-dir "$work/uapi")
 extra=${JT_EXTRA:-}
 if [ -n "${JKERNEL:-}" ] && [ -z "$extra" ]; then
@@ -62,8 +71,8 @@ fi
 
 # Everything below is root's. `sudo` keeps no environment: what the checks
 # read is passed on the command line.
-sudo sh -eu -s -- "$root" "$here" "$work" "$triple" "$unit" "$extra" <<'ROOT'
-root=$1; here=$2; work=$3; triple=$4; unit=$5; extra=$6
+sudo sh -eu -s -- "$root" "$here" "$work" "$triple" "$unit" "$extra" "$cycles" "${BURROW:-}" <<'ROOT'
+root=$1; here=$2; work=$3; triple=$4; unit=$5; extra=$6; cycles=$7; burrow=$8
 # The checks call /bin/busybox; where /bin is /usr/bin it is already there.
 [ -x /bin/busybox ] || ln -s "$(command -v busybox)" /bin/busybox
 rm -rf /jt; mkdir -p /jt/progs
@@ -71,6 +80,7 @@ cp "$root/target/$triple/release/spark" "$work/uapi/$triple/release/uapi" /jt/
 cp "$here/guest/test.sh" "$here/guest/user.json" "$here/guest/config.json" /jt/
 printf '10.0.2.15/24,10.0.2.2' > /jt/network; printf 'A=1\n' > /jt/env
 [ -z "$unit" ] || cp "$root/$unit" /jt/unit
+[ -z "$cycles" ] || { cp "$root/$cycles" /jt/cycles; cp "$burrow" /jt/burrow; }
 [ -z "$extra" ] || cp -R "$extra" /jt/extra
 chmod 755 /jt
 id jt > /dev/null 2>&1 || useradd -M -d /tmp -s /bin/sh jt

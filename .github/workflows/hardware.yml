@@ -125,6 +125,7 @@ jobs:
       - name: The checks of tests/nested-kvm, on this host
         env:
           JKERNEL: ${{ steps.kernel.outputs.kernel }}
+          BURROW: ${{ steps.kernel.outputs.burrow }}
           JT_TESTS: "1"
           PROGRAMS: ${{ steps.kernel.outputs.programs }}
         run: |

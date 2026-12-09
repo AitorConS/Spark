@@ -4,6 +4,10 @@
 //! state that a lost register, a lost timer or a clock that jumps
 //! backwards would spoil; the last line is `ticker: ok` or names what
 //! went wrong.
+//!
+//! `ticker serve PORT DIR` is another program: see `serve.rs`.
+
+mod serve;
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -15,6 +19,11 @@ fn step(x: u64) -> u64 {
 }
 
 fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some("serve") {
+        let port = args.get(2).and_then(|p| p.parse().ok()).expect("PORT");
+        serve::run(port, args.get(3).expect("DIR").into());
+    }
     let ticks: u64 = std::env::var("TICKS")
         .ok()
         .and_then(|v| v.parse().ok())
