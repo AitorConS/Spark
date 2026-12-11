@@ -103,7 +103,8 @@ pub struct Network {
 
 impl Network {
     /// Creates the device and starts connecting it to its network. The VM
-    /// starts whether or not the network is reachable yet.
+    /// starts whether or not the network is reachable yet, except that a
+    /// user-mode network must have started (opened its published ports).
     pub fn start(spec: &NetSpec, limits: &Limits, helper: Option<Helper>) -> Result<Self, String> {
         let net = Arc::new(Net::new(
             spec.mac,
@@ -116,7 +117,7 @@ impl Network {
         let thread = match &spec.backend {
             #[cfg(unix)]
             NetBackend::UnixStream { path } => {
-                unix::spawn(path.clone(), link.clone(), stop.clone())
+                unix::spawn(path.clone(), link.clone(), stop.clone()).map_err(|e| e.to_string())
             }
             // A confined monitor opens no socket here: a relay process
             // its broker started is the switch's client (`relay.rs`).
@@ -125,9 +126,15 @@ impl Network {
                 Some(helper) => user::serve(helper, link.clone(), stop.clone()),
                 None => user::launch_relay(path)
                     .and_then(|helper| user::serve(helper, link.clone(), stop.clone())),
-            },
+            }
+            .map_err(|e| e.to_string()),
+            // A helper launched early has started already; one launched
+            // here is waited for, so either way the guest never runs on a
+            // network that did not start.
             NetBackend::User { config } => match helper {
-                Some(helper) => user::serve(helper, link.clone(), stop.clone()),
+                Some(helper) => {
+                    user::serve(helper, link.clone(), stop.clone()).map_err(|e| e.to_string())
+                }
                 None => user::spawn(config, link.clone(), stop.clone()),
             },
         }

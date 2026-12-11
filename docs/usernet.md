@@ -12,6 +12,17 @@ by the frame (14 to 65536 bytes). A length outside that range ends the
 process with an error. End of input ends it normally. Logs go to standard
 error; the final counters are logged at exit.
 
+Before any frame, standard output carries one start report, whose first
+four bytes are a length no frame has: `0` once the configuration is read,
+every listener is open and the process is confined; or `0xffffffff`, a
+`u32` big-endian length and at most 4096 bytes of UTF-8 saying why it could
+not start (a configuration that does not validate, a published port that
+cannot be bound), after which the process exits with an error, its
+listeners closed. The VMM runs no guest before the report: a failure, an
+exit without one or 30 s of silence fails the VM's start with that reason
+(state `Failed` under the API, a nonzero exit without it), and the helper
+is ended and waited for.
+
     spark usernet --config <file> [--stats <file>]
 
 With `--stats`, the counters are also written to that file (replaced in one
@@ -184,12 +195,13 @@ and output are dropped and counted (`drop_input_overflow`,
 
 ## Tests
 
-`cargo test -p spark-usernet`: 16 unit tests (policy, framing, packet
-parsing, resolver file) and 12 integration tests that drive the engine and
-the real binary with a scripted guest: policy allow and deny, host refusal
-and reset, large transfers in both directions, UDP relay and filtering, DNS
-under both addresses, TCP and UDP forwards, ARP and ping, floods and
-malformed frames, a bad frame length. They run on macOS. On Linux ARM64
-the helper has run as part of `tests/nested-kvm` (a published TCP port,
-confined and not), but not this suite; on Windows the crate has only been
-type-checked.
+`cargo test -p spark-usernet`: 18 unit tests (policy, framing and start
+reports, packet parsing, resolver file) and 14 integration tests that drive
+the engine and the real binary with a scripted guest: policy allow and
+deny, host refusal and reset, large transfers in both directions, UDP relay
+and filtering, DNS under both addresses, TCP and UDP forwards, ARP and
+ping, floods and malformed frames, a bad frame length, a published port
+already taken failing the start with nothing left listening. They run on
+macOS. On Linux ARM64 the helper has run as part of `tests/nested-kvm` (a
+published TCP port, confined and not), but not this suite; on Windows the
+crate has only been type-checked.
