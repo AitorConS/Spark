@@ -289,7 +289,7 @@ dependencies = [
 
 [[package]]
 name = "spark"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "libc",
  "serde",
@@ -303,14 +303,14 @@ dependencies = [
 
 [[package]]
 name = "spark-core"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "vm-fdt",
 ]
 
 [[package]]
 name = "spark-hv"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "kvm-bindings",
  "kvm-ioctls",
@@ -321,7 +321,7 @@ dependencies = [
 
 [[package]]
 name = "spark-usernet"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "libc",
  "mio",
