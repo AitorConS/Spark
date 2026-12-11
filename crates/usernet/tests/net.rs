@@ -10,7 +10,7 @@ use smoltcp::time::Instant as SmolInstant;
 use smoltcp::wire::{EthernetAddress, HardwareAddress, IpAddress, IpCidr, Ipv4Address};
 use spark_usernet::config::Config;
 use spark_usernet::engine::{GATEWAY_MAC, Stats};
-use spark_usernet::frame::{push_frame, read_frame};
+use spark_usernet::frame::{push_frame, read_frame, read_start};
 use spark_usernet::packet::{self, Guest, UdpAddrs};
 use std::collections::VecDeque;
 use std::io::{Read, Write};
@@ -991,6 +991,18 @@ fn a_bad_length_ends_the_process_with_an_error() {
     assert!(result.unwrap_err().contains("frame length 70000"));
 }
 
+/// The `spark-usernet` binary: where Cargo built it, or, for a test binary
+/// carried to another machine, beside the test.
+fn binary() -> std::path::PathBuf {
+    let built = std::path::PathBuf::from(env!("CARGO_BIN_EXE_spark-usernet"));
+    if built.exists() {
+        built
+    } else {
+        let name = built.file_name().unwrap();
+        std::env::current_exe().unwrap().with_file_name(name)
+    }
+}
+
 #[test]
 fn the_binary_speaks_the_protocol_on_its_standard_streams() {
     use std::process::{Command, Stdio};
@@ -1004,15 +1016,7 @@ fn the_binary_speaks_the_protocol_on_its_standard_streams() {
             "gateway":"10.0.2.2","dns_ip":"10.0.2.3","policy":{}}"#,
     )
     .unwrap();
-    // Where Cargo built it, or, for a test binary carried to another
-    // machine, beside the test.
-    let built = std::path::PathBuf::from(env!("CARGO_BIN_EXE_spark-usernet"));
-    let binary = if built.exists() {
-        built
-    } else {
-        let name = built.file_name().unwrap();
-        std::env::current_exe().unwrap().with_file_name(name)
-    };
+    let binary = binary();
     let mut child = Command::new(&binary)
         .args([
             "--config",
@@ -1027,6 +1031,8 @@ fn the_binary_speaks_the_protocol_on_its_standard_streams() {
         .unwrap();
     let mut stdin = child.stdin.take().unwrap();
     let mut stdout = child.stdout.take().unwrap();
+    // The start report comes first, before any frame.
+    assert_eq!(read_start(&mut stdout).unwrap(), Ok(()));
     let mut bytes = Vec::new();
     push_frame(&mut bytes, &arp_request(GATEWAY));
     stdin.write_all(&bytes).unwrap();
@@ -1044,11 +1050,71 @@ fn the_binary_speaks_the_protocol_on_its_standard_streams() {
     assert_eq!(written["guest_frames_out"], 1);
     let _ = std::fs::remove_dir_all(&dir);
 
-    // A configuration that does not validate is refused before anything runs.
-    let status = Command::new(&binary)
+    // A configuration that does not validate is refused before anything
+    // runs, and the report says why.
+    let output = Command::new(&binary)
         .args(["--config", "/nonexistent/usernet.json"])
+        .stdin(Stdio::null())
         .stderr(Stdio::null())
-        .status()
+        .output()
         .unwrap();
-    assert_eq!(status.code(), Some(1));
+    assert_eq!(output.status.code(), Some(1));
+    let report = read_start(&mut &output.stdout[..]).unwrap().unwrap_err();
+    assert!(
+        report.starts_with("/nonexistent/usernet.json: "),
+        "{report}"
+    );
+}
+
+#[test]
+fn a_published_port_already_taken_fails_the_start_and_leaves_nothing_open() {
+    use std::process::{Command, Stdio};
+    let dir = std::env::temp_dir().join(format!("usernet-taken-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    // A port that was free a moment ago, and one another process holds.
+    let free = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let taken = TcpListener::bind("127.0.0.1:0").unwrap();
+    let taken_port = taken.local_addr().unwrap().port();
+    let config = dir.join("config.json");
+    std::fs::write(
+        &config,
+        format!(
+            r#"{{"mac":"02:00:00:00:00:01","guest_ip":"10.0.2.15","prefix":24,
+                "gateway":"10.0.2.2","dns_ip":"10.0.2.3",
+                "forwards":[
+                  {{"protocol":"tcp","host_addr":"127.0.0.1","host_port":{free},
+                    "guest_addr":"10.0.2.15","guest_port":80}},
+                  {{"protocol":"tcp","host_addr":"127.0.0.1","host_port":{taken_port},
+                    "guest_addr":"10.0.2.15","guest_port":81}}],
+                "policy":{{"mode":"development"}}}}"#
+        ),
+    )
+    .unwrap();
+    let mut child = Command::new(binary())
+        .args(["--config", config.to_str().unwrap()])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // With its input still open, the helper ends on its own: it does not
+    // wait to be told.
+    let _stdin = child.stdin.take().unwrap();
+    let mut stdout = child.stdout.take().unwrap();
+    let report = read_start(&mut stdout).unwrap().unwrap_err();
+    assert!(
+        report.starts_with(&format!("TCP forward 127.0.0.1:{taken_port}: ")),
+        "{report}"
+    );
+    let output = child.wait_with_output().unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&output.stderr).contains(&report));
+    // The forward it had opened is closed again.
+    TcpListener::bind(("127.0.0.1", free)).expect("the first forward's port is free again");
+    drop(taken);
+    let _ = std::fs::remove_dir_all(&dir);
 }

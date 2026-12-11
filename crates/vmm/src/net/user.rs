@@ -6,6 +6,11 @@
 //! is a pair of pipes carrying framed Ethernet (its standard input and
 //! output), so a flaw in its protocol stack stays outside the VM's process.
 //! If it dies the guest loses its network, not its life.
+//!
+//! It must have started, though: before the guest runs, the monitor waits
+//! for the helper's start report (`spark_usernet::frame`), and a network
+//! that could not open what it was asked to, such as a published port
+//! another process holds, fails the VM's start with the helper's reason.
 
 use super::Stop;
 use super::stream::Link;
@@ -15,6 +20,12 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
+use std::time::Duration;
+
+/// How long the helper may take to report that it started. It only reads
+/// its configuration and opens its listeners; a helper that says nothing
+/// for this long is stuck, and a VM waiting on it would be too.
+const START_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Removes the configuration file when the backend ends.
 struct TempFile(PathBuf);
@@ -184,14 +195,57 @@ pub fn launch_relay(socket: &Path) -> io::Result<Helper> {
     })
 }
 
+/// Waits up to `timeout` for the start report of `helper`. A helper that
+/// failed, died or said nothing is ended and waited for, so that none of
+/// its listeners outlives the error returned.
+fn started(helper: Helper, timeout: Duration) -> Result<Helper, String> {
+    let Helper {
+        mut process,
+        to_helper,
+        mut from_helper,
+        file,
+    } = helper;
+    // A pipe cannot be read with a time limit everywhere: a thread reads
+    // the report, and ending the helper is what ends a read that waits.
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let reader = std::thread::Builder::new()
+        .name("net-user-start".into())
+        .spawn(move || {
+            let report = spark_usernet::frame::read_start(&mut from_helper);
+            let _ = sender.send((report, from_helper));
+        });
+    let failure = match reader.map(|_| receiver.recv_timeout(timeout)) {
+        Ok(Ok((Ok(Ok(())), from_helper))) => {
+            return Ok(Helper {
+                process,
+                to_helper,
+                from_helper,
+                file,
+            });
+        }
+        Ok(Ok((Ok(Err(reason)), _))) => reason,
+        Ok(Ok((Err(e), _))) if e.kind() == io::ErrorKind::UnexpectedEof => {
+            "it ended before it started (its log says why)".to_string()
+        }
+        Ok(Ok((Err(e), _))) => format!("its start report: {e}"),
+        Ok(Err(_)) => format!("it did not start within {} s", timeout.as_secs_f32()),
+        Err(e) => format!("start report thread: {e}"),
+    };
+    process.kill();
+    process.wait();
+    Err(format!("the user-mode network did not start: {failure}"))
+}
+
 /// Starts the user-mode network's process with the JSON configuration
-/// `config`.
-pub fn launch(config: &str, run_as: Option<(u32, u32)>) -> io::Result<Helper> {
+/// `config`, and returns once it has started.
+pub fn launch(config: &str, run_as: Option<(u32, u32)>) -> Result<Helper, String> {
     #[cfg(windows)]
     if let Some(helper) = adopt() {
-        return Ok(helper);
+        return started(helper, START_TIMEOUT);
     }
-    launch_program(&std::env::current_exe()?, config, run_as)
+    let program = std::env::current_exe().map_err(|e| format!("this executable: {e}"))?;
+    let helper = launch_program(&program, config, run_as).map_err(|e| e.to_string())?;
+    started(helper, START_TIMEOUT)
 }
 
 /// Starts the thread that serves the pipes of `helper`.
@@ -228,8 +282,8 @@ pub fn serve(helper: Helper, link: Arc<Link>, stop: Arc<Stop>) -> io::Result<Joi
 }
 
 /// Starts the user-mode network with the JSON configuration `config`.
-pub fn spawn(config: &str, link: Arc<Link>, stop: Arc<Stop>) -> io::Result<JoinHandle<()>> {
-    serve(launch(config, None)?, link, stop)
+pub fn spawn(config: &str, link: Arc<Link>, stop: Arc<Stop>) -> Result<JoinHandle<()>, String> {
+    serve(launch(config, None)?, link, stop).map_err(|e| e.to_string())
 }
 
 #[cfg(all(test, unix))]
@@ -241,19 +295,31 @@ mod tests {
         config: &str,
         link: Arc<Link>,
         stop: Arc<Stop>,
-    ) -> io::Result<JoinHandle<()>> {
-        serve(launch_program(program, config, None)?, link, stop)
+    ) -> Result<JoinHandle<()>, String> {
+        let helper = launch_program(program, config, None).map_err(|e| e.to_string())?;
+        serve(started(helper, START_TIMEOUT)?, link, stop).map_err(|e| e.to_string())
     }
     use spark_core::virtio::net::{Net, NetBackend};
     use std::os::unix::fs::PermissionsExt;
-    use std::time::Duration;
 
-    /// A stand-in helper: checks its arguments, then echoes its input.
+    /// A stand-in helper: checks its arguments, then does what its
+    /// configuration says: `marker` reports a start and echoes its input,
+    /// `die` reports a start and exits, `refuse` reports a failure and
+    /// `hang` says nothing. Anything else exits at once.
     fn fake_helper(dir: &Path) -> PathBuf {
         let path = dir.join("helper.sh");
         std::fs::write(
             &path,
-            "#!/bin/sh\n[ \"$1\" = usernet ] && [ \"$2\" = --config ] && grep -q marker \"$3\" || exit 9\nexec cat\n",
+            r#"#!/bin/sh
+[ "$1" = usernet ] && [ "$2" = --config ] || exit 9
+case "$(cat "$3")" in
+*marker*) printf '\000\000\000\000'; exec cat ;;
+*die*) printf '\000\000\000\000'; exit 0 ;;
+*refuse*) printf '\377\377\377\377\000\000\000\017port 80: in use'; exit 2 ;;
+*hang*) exec sleep 60 ;;
+esac
+exit 9
+"#,
         )
         .unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -316,11 +382,37 @@ mod tests {
         let net = Arc::new(Net::new([2, 0, 0, 0, 0, 1], 1500, 0, 0));
         let link = Link::new(net);
         let stop = Arc::new(Stop::default());
-        // No marker in the configuration: the helper exits with status 9.
-        let thread = spawn_program(&helper, "{}", link.clone(), stop).unwrap();
+        // It started, then exited.
+        let thread = spawn_program(&helper, "{\"die\":1}", link.clone(), stop).unwrap();
         thread.join().unwrap();
         assert!(!link.connected());
         assert!(link.send(&[0; 60]), "discarded, the VM goes on");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_helper_that_does_not_start_fails_the_launch() {
+        let dir = std::env::temp_dir().join(format!("spark-user-start-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir(&dir).unwrap();
+        let helper = fake_helper(&dir);
+        let launch = |config: &str, timeout| {
+            started(launch_program(&helper, config, None).unwrap(), timeout).map(|_| ())
+        };
+        // Its reason is the launch's error.
+        let error = launch("{\"refuse\":1}", START_TIMEOUT).unwrap_err();
+        assert_eq!(
+            error,
+            "the user-mode network did not start: port 80: in use"
+        );
+        // Exiting without a report is a failure too.
+        let error = launch("{}", START_TIMEOUT).unwrap_err();
+        assert!(error.contains("ended before it started"), "{error}");
+        // So is saying nothing; the helper is ended, not waited for.
+        let begun = std::time::Instant::now();
+        let error = launch("{\"hang\":1}", Duration::from_millis(300)).unwrap_err();
+        assert!(error.contains("did not start within 0.3 s"), "{error}");
+        assert!(begun.elapsed() < Duration::from_secs(30));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

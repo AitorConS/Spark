@@ -201,6 +201,12 @@ pub fn main(args: &[String]) -> ExitCode {
 /// after the configuration is read, while the process is single-threaded;
 /// `enter` runs when the network is set up and no frame has been handled.
 /// Both receive the statistics file, the one path written afterwards.
+///
+/// Standard output begins with a start report ([`frame::write_started`]
+/// or [`frame::write_failed`]): the monitor waits for it before it runs the
+/// guest, so that a network that cannot open what it was asked to (a
+/// published port already taken) stops the VM from starting instead of
+/// leaving it without that port.
 pub fn main_confined(
     args: &[String],
     prepare: impl FnOnce(Option<&Path>) -> Result<(), String>,
@@ -223,22 +229,35 @@ pub fn main_confined(
         eprintln!("{USAGE}");
         return ExitCode::from(64);
     };
+    // Whatever stops the network before it is up is said on both streams:
+    // standard error for the log, the start report for the monitor.
+    let refuse = |message: String, code: u8| {
+        eprintln!("usernet: {message}");
+        let _ = frame::write_failed(&mut std::io::stdout().lock(), &message);
+        ExitCode::from(code)
+    };
     let config = match std::fs::read_to_string(&config_path)
         .map_err(|e| e.to_string())
         .and_then(|text| Config::parse(&text))
     {
         Ok(config) => config,
-        Err(e) => {
-            eprintln!("usernet: {config_path}: {e}");
-            return ExitCode::from(1);
-        }
+        Err(e) => return refuse(format!("{config_path}: {e}"), 1),
     };
     if let Err(e) = prepare(stats_file.as_deref()) {
-        eprintln!("usernet: {e}");
-        return ExitCode::from(1);
+        return refuse(e, 1);
     }
     let stats_path = stats_file.clone();
-    let confine = move || enter(stats_path.as_deref());
+    let started = std::cell::Cell::new(false);
+    // Reported once confined: a confinement that fails is a failure to
+    // start too. No frame can precede the report, because the thread that
+    // writes them does not exist yet.
+    let confine = || {
+        enter(stats_path.as_deref())?;
+        frame::write_started(&mut std::io::stdout().lock())
+            .map_err(|e| format!("reporting the start: {e}"))?;
+        started.set(true);
+        Ok(())
+    };
     match run_confined(
         config,
         std::io::stdin(),
@@ -252,6 +271,7 @@ pub fn main_confined(
             }
             ExitCode::SUCCESS
         }
+        Err(e) if !started.get() => refuse(e, 2),
         Err(e) => {
             eprintln!("usernet: {e}");
             ExitCode::from(2)
