@@ -680,19 +680,7 @@ impl Machine {
             let console = console.clone();
             std::thread::Builder::new()
                 .name("console".into())
-                .spawn(move || {
-                    let mut buf = Vec::new();
-                    loop {
-                        buf.clear();
-                        if console.take(&mut buf, 64 * 1024) == 0 {
-                            if !console.wait(Duration::from_secs(3600)) && console.pending() == 0 {
-                                break;
-                            }
-                            continue;
-                        }
-                        let _ = out.write_all(&buf).and_then(|()| out.flush());
-                    }
-                })
+                .spawn(move || console.drain(&mut out))
                 .map_err(|e| format!("console thread: {e}"))?
         };
 
@@ -899,6 +887,8 @@ impl Machine {
         }
         drop(self.buses);
         drop(self.vm);
+        // What the guest wrote before the end (its `jk: exit N`) is written
+        // out before the process exits.
         self.console.close();
         let _ = self.drain.join();
         code
